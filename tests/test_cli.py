@@ -115,6 +115,17 @@ def test_sandbox_error_returns_4(tmp_path, monkeypatch, capsys):
     assert "sandbox blew up" in capsys.readouterr().err
 
 
+def test_sandbox_ran_is_false_when_no_invocable_candidates(tmp_path, monkeypatch):
+    _write_skill(tmp_path)
+    monkeypatch.setattr(cli, "ensure_docker_available", lambda: None)
+    output_path = tmp_path / "report.json"
+    exit_code = main(["scan", str(tmp_path), "--json", "-o", str(output_path)])
+    assert exit_code == 0
+    report = json.loads(output_path.read_text(encoding="utf-8"))
+    assert report["sandbox_ran"] is False
+    assert "sandbox_not_attempted" in [f["category"] for f in report["findings"]]
+
+
 def test_fail_threshold_triggers_exit_1():
     exit_code = main(
         [
