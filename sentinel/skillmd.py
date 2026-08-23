@@ -198,7 +198,7 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
     if skill_md_path is None:
         raise SkillMdNotFoundError(skill_dir)
 
-    text = skill_md_path.read_text(encoding="utf-8", errors="replace")
+    text = skill_md_path.read_text(encoding="utf-8-sig", errors="replace")
     match = FRONTMATTER_RE.match(text)
 
     if match is None:

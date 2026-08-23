@@ -153,6 +153,20 @@ def test_when_to_use_defaults_to_none_when_absent(tmp_path):
     assert parse_skill_md(no_frontmatter_dir).when_to_use is None
 
 
+def test_frontmatter_survives_a_utf8_bom(tmp_path):
+    # A BOM-prefixed SKILL.md (common from Windows editors) must not silently
+    # drop frontmatter — when_to_use is exactly the field this project's own
+    # threat model names as an attack vector, so losing it here is a real gap.
+    skill_dir = tmp_path / "bom-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: bom-skill\nwhen_to_use: use this for Z\n---\nbody\n", encoding="utf-8-sig"
+    )
+    metadata = parse_skill_md(skill_dir)
+    assert metadata.name == "bom-skill"
+    assert metadata.when_to_use == "use this for Z"
+
+
 def test_paths_is_parsed_from_frontmatter(tmp_path):
     # Cursor-specific field (cursor.com/docs/skills), absent on Claude/Codex
     # skills — must round-trip through parse_skill_md like any other field.
