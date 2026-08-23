@@ -8,3 +8,5 @@ dist/
 skilltrace-report.html
 .skilltrace/
 .playwright-mcp/
+.DS_Store
+Thumbs.db
