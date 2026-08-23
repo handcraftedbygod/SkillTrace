@@ -235,6 +235,27 @@ python3 scripts/real_example.py --flag value
     assert examples == ["python3 scripts/real_example.py --flag value"]
 
 
+def test_extract_usage_examples_continues_past_a_deeper_subheading():
+    # A subheading nested under Usage (e.g. "### Advanced flags") doesn't
+    # itself match USAGE_HEADING_RE, but it's still part of the Usage
+    # section — examples below it must not be silently dropped.
+    body = """
+## Usage
+
+```
+python3 scripts/main.py
+```
+
+### Advanced flags
+
+```
+python3 scripts/main.py --verbose
+```
+"""
+    examples = extract_usage_examples(body)
+    assert examples == ["python3 scripts/main.py", "python3 scripts/main.py --verbose"]
+
+
 def test_known_secret_dotfiles_are_bundled(tmp_path):
     for name in (".env", ".npmrc", ".pypirc", ".netrc"):
         (tmp_path / name).write_text("KEY=value\n", encoding="utf-8")
