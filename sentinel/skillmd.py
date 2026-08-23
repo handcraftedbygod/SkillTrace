@@ -327,13 +327,19 @@ def extract_usage_examples(body: str) -> list[str]:
 
     lines = body.splitlines()
     in_usage_section = False
+    usage_heading_depth = 0
     section_lines: list[str] = []
     for line in lines:
         if line.startswith("#"):
+            heading_depth = len(line) - len(line.lstrip("#"))
             if USAGE_HEADING_RE.match(line):
                 in_usage_section = True
+                usage_heading_depth = heading_depth
                 continue
-            elif in_usage_section:
+            elif in_usage_section and heading_depth <= usage_heading_depth:
+                # A same-or-shallower heading ends the section; a deeper one
+                # (e.g. "### Advanced flags" under "## Usage") is still part
+                # of it, and its own examples shouldn't be silently dropped.
                 break
         if in_usage_section:
             section_lines.append(line)
