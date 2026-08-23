@@ -314,14 +314,18 @@ class CollectionProgress:
     def start(self, idx: int, name: str) -> None:
         row = self._rows[idx]
         row.name = name
-        row.status = "Scanning"
         row.files_done = 0
         row.issues = 0
         # A skill with no bundled files (pure prose, no scripts) never gets
         # an advance_file() call to trigger the creep bar below - start it
         # immediately, since there's no file phase to show first either way.
         row.creep_start = monotonic() if row.files_total == 0 else None
+        # spinner must be set before status flips to "Scanning" — Live's
+        # background refresh thread can repaint between these two statements,
+        # and _status_cell reads status="Scanning" with spinner still None
+        # as a KeyError (not a valid key in its status->text/style map).
         row.spinner = Spinner("dots", text=Text("Scanning", style="gold3"))
+        row.status = "Scanning"
         self._refresh()
 
     def advance_file(self, idx: int, running_issues: int) -> None:
