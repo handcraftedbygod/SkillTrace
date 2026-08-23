@@ -375,11 +375,9 @@ def parse_dnsmasq_log(path: Path) -> list[DnsQuery]:
         return []
 
     queries: list[DnsQuery] = []
-    pending_name: dict[str, str] = {}
     for line in path.read_text(errors="replace").splitlines():
         query_match = DNSMASQ_QUERY_RE.search(line)
         if query_match:
-            pending_name[query_match.group("name")] = query_match.group("qtype")
             queries.append(
                 DnsQuery(
                     timestamp=line.split(" ", 1)[0] if " " in line else "",
