@@ -542,7 +542,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                     sandbox_results,
                     candidates,
                     semantic_review_ran,
-                    sandbox_ran=not args.no_sandbox,
+                    sandbox_ran=sandbox_results is not None,
                 )
                 reports.append(report)
                 if progress:
