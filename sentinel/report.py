@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sentinel.findings import Confidence, Finding, Severity
 from sentinel.sandbox import (
+    DnsQuery,
     SandboxRunResult,
     SentinelError,
     strace_connect_events,
@@ -78,6 +79,7 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "sandbox_not_attempted": (Confidence.HIGH, ""),
     "no_skill_md": (Confidence.HIGH, ""),
     "network_request": (Confidence.HIGH, "T1041"),
+    "dns_lookup": (Confidence.HIGH, "T1071.004"),
     "tls_handshake_failed": (Confidence.MEDIUM, ""),
     "out_of_scope_file_access": (Confidence.HIGH, "T1005"),
     "unexpected_subprocess": (Confidence.HIGH, "T1059"),
@@ -104,6 +106,7 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "known_malicious_package": "a dependency matching a documented supply-chain compromise",
     "network_request": "unexpected outbound network requests",
     "network_connection": "unexpected outbound connection attempts",
+    "dns_lookup": "a DNS lookup for an external host (sinkholed, never actually reached)",
     "out_of_scope_file_access": "file access outside the skill's own directory",
     "unexpected_subprocess": "an unexpected subprocess",
     "tls_handshake_failed": "a failed TLS handshake (possible certificate pinning)",
@@ -156,6 +159,60 @@ def _execve_path_and_argv(raw_args: str) -> str:
     between runs regardless of what the skill actually did."""
     match = EXECVE_PATH_AND_ARGV_RE.match(raw_args)
     return match.group(1) if match else raw_args
+
+
+_IP_LITERAL_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+_BENIGN_DNS_NAMES = {"", "localhost", "localhost.localdomain"}
+
+
+def _looks_like_dns_tunnel(name: str) -> bool:
+    """DNS-tunnel exfiltration encodes data into the query name itself, which
+    forces at least one very long label — a plain `api.github.com` lookup, or
+    even a deep cloud FQDN like `x.s3.dualstack.us-east-1.amazonaws.com`, never
+    has one. Label *count* is deliberately not used: 6+ labels is ordinary for
+    Kubernetes/S3/Azure DNS and would false-positive constantly."""
+    longest = max((len(label) for label in name.split(".")), default=0)
+    return longest >= 40 or len(name) >= 100
+
+
+def _dns_lookup_findings(queries: list[DnsQuery], covered_hosts: set[str], source: str) -> list[Finding]:
+    """A DNS lookup the sandbox saw that never became an inspectable HTTP flow.
+    dnsmasq sinkholes every name to loopback, so any lookup for an external host
+    is the skill trying to reach it — and a DNS-tunnel exfil (data encoded into
+    the query name) leaves no other trace at all, since there's no POST body and
+    the `connect()` only ever goes to the local resolver on :53."""
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    for query in queries:
+        name = query.name.rstrip(".").lower()
+        # A single-label lookup ("build-worker-04", a search-domain probe) is a
+        # local-network artifact, not an exfil destination — those are always
+        # FQDNs with a dot.
+        if "." not in name:
+            continue
+        if name in seen or name in _BENIGN_DNS_NAMES or name in covered_hosts or _IP_LITERAL_RE.match(name):
+            continue
+        seen.add(name)
+        if _looks_like_dns_tunnel(name):
+            findings.append(
+                Finding(
+                    category="dns_lookup",
+                    severity=Severity.HIGH,
+                    summary=f"Resolved a hostname with a DNS-tunnel exfiltration shape "
+                    f"(long/high-entropy label): {name}",
+                    source=source,
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    category="dns_lookup",
+                    severity=Severity.MEDIUM,
+                    summary=f"Resolved an external hostname the sandbox saw no other traffic to: {name}",
+                    source=source,
+                )
+            )
+    return findings
 
 
 def _body_looks_like_secret(body_base64: str) -> bool:
@@ -299,6 +356,10 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
             )
 
     observed_hosts = {f.host for f in result.http_flows if f.host}
+    observed_hosts |= {f.sni for f in result.http_flows if f.sni}
+
+    findings.extend(_dns_lookup_findings(result.dns_queries, {h.lower() for h in observed_hosts}, source))
+
     raw_connects = strace_connect_events(result.strace_events)
     if raw_connects and not observed_hosts:
         # A connect() attempt strace saw but mitmproxy never turned into a
@@ -329,6 +390,15 @@ def sandbox_result_signature(result: SandboxRunResult) -> frozenset:
     for flow in result.http_flows:
         if flow.kind == "http_request":
             signature.add(("network", flow.method, flow.host, flow.path))
+
+    for query in result.dns_queries:
+        name = query.name.rstrip(".").lower()
+        # Dotted names only: the container's own hostname (randomized on the
+        # baseline pass, fixed on --differential's varied pass) is single-label
+        # and would otherwise show up as a spurious differential_behavior_change
+        # on every skill that calls socket.getfqdn().
+        if "." in name and name not in _BENIGN_DNS_NAMES:
+            signature.add(("dns", name))
 
     for event in strace_notable_openat_events(result.strace_events):
         directory = posixpath.dirname(_openat_path(event.raw_args))
@@ -630,7 +700,9 @@ def render_markdown(report: Report) -> str:
     )
     lines.append("")
 
-    network_findings = [f for f in report.findings if f.category in ("network_request", "network_connection")]
+    network_findings = [
+        f for f in report.findings if f.category in ("network_request", "network_connection", "dns_lookup")
+    ]
     lines.append("## Network activity")
     if network_findings:
         for f in network_findings:
@@ -829,7 +901,7 @@ def _section_html(title: str, findings: list[Finding], empty_message: str) -> st
 
 
 def _report_body_html(report: Report) -> str:
-    network = [f for f in report.findings if f.category in ("network_request", "network_connection")]
+    network = [f for f in report.findings if f.category in ("network_request", "network_connection", "dns_lookup")]
     subprocess_findings = [
         f
         for f in report.findings

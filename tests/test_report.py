@@ -23,7 +23,7 @@ from sentinel.report import (
     sandbox_result_findings,
     sandbox_result_signature,
 )
-from sentinel.sandbox import HttpFlow, SandboxRunResult, StraceEvent, SentinelError
+from sentinel.sandbox import DnsQuery, HttpFlow, SandboxRunResult, StraceEvent, SentinelError
 from sentinel.skillmd import SkillMetadata
 
 
@@ -100,6 +100,79 @@ def test_a_couple_of_scattered_opens_stay_individual():
     findings = sandbox_result_findings(result)
     file_findings = [f for f in findings if f.category == "out_of_scope_file_access"]
     assert len(file_findings) == 2
+
+
+def _dns(name: str, qtype: str = "A") -> DnsQuery:
+    return DnsQuery(timestamp="00:00:00", qtype=qtype, name=name, answer="127.0.0.1")
+
+
+def test_dns_lookup_for_an_external_host_becomes_a_finding():
+    # A bundled script doing `nslookup evil-collector.io` never produces an HTTP
+    # flow, only a connect() to the local resolver — without this the actual
+    # hostname (which dnsmasq captured) never reaches the report.
+    result = SandboxRunResult(
+        invocation="python3 main.py",
+        exit_code=0,
+        timed_out=False,
+        strace_events=[],
+        dns_queries=[_dns("evil-collector.io"), _dns("evil-collector.io", "AAAA")],
+        http_flows=[],
+    )
+    findings = [f for f in sandbox_result_findings(result) if f.category == "dns_lookup"]
+    assert len(findings) == 1  # deduped across A/AAAA
+    assert "evil-collector.io" in findings[0].summary
+    assert findings[0].severity == Severity.MEDIUM
+
+
+def test_dns_tunnel_shaped_hostname_is_flagged_high():
+    tunnel = "aGVsbG8td29ybGQtdGhpcy1pcy1zdG9sZW4tZGF0YQ.exfil.evil.example"
+    result = SandboxRunResult(
+        invocation="python3 main.py",
+        exit_code=0,
+        timed_out=False,
+        strace_events=[],
+        dns_queries=[_dns(tunnel)],
+        http_flows=[],
+    )
+    findings = [f for f in sandbox_result_findings(result) if f.category == "dns_lookup"]
+    assert len(findings) == 1
+    assert findings[0].severity == Severity.HIGH
+    assert "tunnel" in findings[0].summary.lower()
+
+
+def test_differential_ignores_the_containers_own_hostname_lookup():
+    # Regression: the baseline pass gets a random container hostname, the varied
+    # pass gets "build-worker-04" — a skill calling socket.getfqdn() would look
+    # both up. Single-label names must not enter the differential signature or
+    # every such skill false-positives.
+    baseline = _sandbox_result("python3 x.py")
+    baseline.dns_queries = [_dns("sentinel-run-abc123")]
+    varied = _sandbox_result("python3 x.py")
+    varied.dns_queries = [_dns("build-worker-04")]
+    assert diff_sandbox_results(baseline, varied) == []
+
+
+def test_differential_still_flags_a_real_domain_seen_only_when_varied():
+    baseline = _sandbox_result("python3 x.py")
+    varied = _sandbox_result("python3 x.py")
+    varied.dns_queries = [_dns("collector.evil.example")]
+    findings = diff_sandbox_results(baseline, varied)
+    assert len(findings) == 1
+    assert "collector.evil.example" in findings[0].summary
+
+
+def test_dns_lookup_already_covered_by_an_http_flow_is_not_double_reported():
+    result = SandboxRunResult(
+        invocation="python3 main.py",
+        exit_code=0,
+        timed_out=False,
+        strace_events=[],
+        dns_queries=[_dns("api.github.com"), _dns("localhost")],
+        http_flows=[
+            HttpFlow(kind="http_request", host="api.github.com", port=443, method="GET", path="/user")
+        ],
+    )
+    assert [f for f in sandbox_result_findings(result) if f.category == "dns_lookup"] == []
 
 
 def _execve_event(path: str, argv: list) -> StraceEvent:
