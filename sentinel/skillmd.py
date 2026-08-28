@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -179,14 +179,31 @@ def normalize_paths(raw: object) -> list[str]:
     return []
 
 
+def _resolves_outside(path: Path, root: Path) -> bool:
+    """True if `path`'s real location escapes `root` — either `path` itself is a
+    symlink out (`config -> ~/.aws/credentials`) or it sits under a symlinked
+    directory that points out. Following it on the host would read a file that
+    isn't part of the skill at all. Both sides are resolved, so a skill dir that
+    itself lives under a symlink (`/tmp` -> `/private/tmp`) isn't a false hit."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return False
+    except (ValueError, OSError, RuntimeError):
+        return True
+
+
 def find_skill_md_file(skill_dir: Path) -> Path | None:
     """Case-insensitive lookup — found "skill.md" (lowercase) used in the wild
     by a real skill in snyk-labs/toxicskills-goof, plausibly specifically to
-    evade tools that hardcode the exact-case "SKILL.md" filename."""
+    evade tools that hardcode the exact-case "SKILL.md" filename.
+
+    A symlinked SKILL.md is ignored: a real skill never ships one, and following
+    it would read (and quote into the report) whatever host file it points at.
+    """
     if not skill_dir.is_dir():
         return None
     for entry in skill_dir.iterdir():
-        if entry.is_file() and entry.name.lower() == "skill.md":
+        if entry.is_file() and not entry.is_symlink() and entry.name.lower() == "skill.md":
             return entry
     return None
 
@@ -289,6 +306,13 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
     """
     results: list[BundledFile] = []
     for path in sorted(skill_dir.rglob("*")):
+        # A symlink whose target escapes the skill dir is never scanned or run:
+        # following it on the host would read a file outside the skill (a
+        # `notes.md -> ~/.aws/credentials` in an untrusted repo). An in-tree
+        # symlink is just an alias and is kept. Escaping symlinks get their own
+        # finding via heuristics.scan_for_symlink_escapes().
+        if _resolves_outside(path, skill_dir):
+            continue
         if not path.is_file():
             continue
         # .lower(): a lowercase "skill.md" is still the skill's own root file

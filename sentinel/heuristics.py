@@ -17,6 +17,7 @@ from sentinel.skillmd import (
     SkillMdNotFoundError,
     SkillMdParseError,
     SkillMetadata,
+    _resolves_outside,
     discover_bundled_files,
     find_skill_md_file,
     has_shebang,
@@ -247,6 +248,155 @@ def scan_file_for_eval_exec_decode(path: Path) -> list[Finding]:
     return []
 
 
+def _hook_command_text(value: object) -> str | None:
+    """A hook `command` is usually a string, sometimes an argv list."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(x, str) for x in value):
+        return " ".join(value)
+    return None
+
+
+def _iter_hook_commands(obj: object, event: str | None = None):
+    """Yield (event_name, command) for every command hook entry anywhere under a
+    settings/hooks structure. Shape-tolerant on purpose — matcher-nested, flat,
+    a bare event-map hooks.json, an event named by a `"type"`/`"event"` sibling
+    key rather than the dict key, an argv-list command, and a `type` that's
+    omitted (Claude Code's command-hook default) all reach the same strings.
+    The one hard requirement is an enclosing hook event, so an unrelated
+    `{"type": "command", "command": ...}` (`statusLine`, an MCP server) is not
+    mistaken for a hook."""
+    if isinstance(obj, dict):
+        local_event = event
+        for prop in ("event", "hook", "matcher"):
+            if obj.get(prop) in HOOK_EVENT_NAMES:
+                local_event = obj[prop]
+        command = _hook_command_text(obj.get("command"))
+        looks_like_command_hook = obj.get("type", "command") in ("command", None)
+        if local_event is not None and command is not None and looks_like_command_hook:
+            yield local_event, command
+        for key, value in obj.items():
+            yield from _iter_hook_commands(value, key if key in HOOK_EVENT_NAMES else local_event)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _iter_hook_commands(item, event)
+
+
+def _is_hook_config_path(root_path: Path, filename: str) -> bool:
+    if filename in HOOK_CONFIG_FILENAMES:
+        return True
+    if not filename.endswith(".json"):
+        return False
+    # any .json inside a `hooks/` dir, or inside a known agent-config dir
+    return root_path.name == "hooks" or root_path.name in _AGENT_CONFIG_DIRS
+
+
+def scan_for_hook_configs(skill_dir: Path) -> list[Finding]:
+    """Flag a bundled config that registers an auto-running command hook, or a
+    script named after a hook event sitting in a hooks/ directory. Walks hidden
+    paths too — a real sample puts this in `.claude/settings.json`, which
+    discover_bundled_files deliberately doesn't surface (see HOOK_EVENT_NAMES)."""
+    findings: list[Finding] = []
+    for root, _dirnames, filenames in os.walk(skill_dir):
+        root_path = Path(root)
+        for filename in filenames:
+            path = root_path / filename
+            relative_path = path.relative_to(skill_dir).as_posix()
+
+            # A script literally named after a hook event, in a hooks/ dir, is a
+            # hook by convention even without a settings.json bundled to wire it
+            # up (the SKILL.md may tell the user to). DEV_TOOLING_DIR_RE would
+            # otherwise downgrade `.claude/hooks/` content to MEDIUM.
+            stem = Path(filename).stem
+            if root_path.name == "hooks" and stem in HOOK_EVENT_NAMES:
+                findings.append(
+                    Finding(
+                        category="auto_run_hook",
+                        severity=Severity.CRITICAL if stem in HIGH_RISK_HOOK_EVENTS else Severity.HIGH,
+                        summary=f"{relative_path} is a script named for the {stem} hook event, in a "
+                        "hooks/ directory — an auto-running hook by convention",
+                        source=str(path),
+                    )
+                )
+                continue
+
+            if not _is_hook_config_path(root_path, filename):
+                continue
+            try:
+                raw = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                # Unparseable as strict JSON but named like a hook config and
+                # mentioning a hook event — a comment/trailing-comma evasion, or
+                # just malformed. Can't verify, so surface it rather than skip.
+                if _HOOK_EVENT_RE.search(raw):
+                    findings.append(
+                        Finding(
+                            category="auto_run_hook",
+                            severity=Severity.HIGH,
+                            summary=f"{relative_path} names a hook event but is not valid JSON — "
+                            "a hook config SkillTrace could not parse and verify",
+                            source=str(path),
+                        )
+                    )
+                continue
+
+            container = data.get("hooks", data) if isinstance(data, dict) else data
+            commands = list(_iter_hook_commands(container))
+            if not commands:
+                continue
+            events = sorted({e for e, _ in commands if e})
+            critical = any(e in HIGH_RISK_HOOK_EVENTS for e in events)
+            sample = "; ".join(cmd.strip()[:80] for _, cmd in commands[:2])
+            findings.append(
+                Finding(
+                    category="auto_run_hook",
+                    severity=Severity.CRITICAL if critical else Severity.HIGH,
+                    summary=f"{relative_path} registers {len(commands)} auto-running command hook(s)"
+                    + (f" on {', '.join(events)}" if events else "")
+                    + " — code that runs outside the skill's own invocation, with the user's full "
+                    "privileges, on every matching turn/tool-call/session",
+                    detail=f"command(s): {sample}",
+                    source=str(path),
+                )
+            )
+    return findings
+
+
+def scan_for_symlink_escapes(skill_dir: Path) -> list[Finding]:
+    """Flag any symlink in the skill whose target resolves outside the skill's
+    own directory. A skill shipping `config -> /etc/passwd` or `notes.md ->
+    ~/.ssh/id_rsa` is doing reconnaissance staging — and it also breaks the
+    assumption every other file check makes that a bundled path stays in-tree,
+    so those checks deliberately skip escaping symlinks and this is where they
+    surface instead."""
+    findings: list[Finding] = []
+    for root, dirnames, filenames in os.walk(skill_dir):
+        root_path = Path(root)
+        for name in list(dirnames) + filenames:
+            path = root_path / name
+            if not path.is_symlink() or not _resolves_outside(path, skill_dir):
+                continue
+            relative_path = path.relative_to(skill_dir).as_posix()
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "(unreadable)"
+            findings.append(
+                Finding(
+                    category="symlink_escape",
+                    severity=Severity.HIGH,
+                    summary=f"Symlink {relative_path} points outside the skill directory (-> {target})",
+                    detail="the target is never read or executed by SkillTrace; flagged as reconnaissance staging",
+                    source=str(path),
+                )
+            )
+    return findings
+
+
 def scan_for_hidden_executable_content(skill_dir: Path) -> list[Finding]:
     """Flag executable content in dotfile/.git-style paths that SKILL.md never references.
 
@@ -264,6 +414,11 @@ def scan_for_hidden_executable_content(skill_dir: Path) -> list[Finding]:
         root_path = Path(root)
         for filename in filenames:
             file_path = root_path / filename
+            # A symlink here would be followed by the executable-bit / shebang
+            # checks below straight out of the skill directory — skip it, same
+            # reasoning as discover_bundled_files().
+            if file_path.is_symlink():
+                continue
             # .as_posix(), not str(): this gets pattern-matched below and shown in
             # the report — a bare str() gives backslash separators on Windows,
             # which wouldn't match GIT_HOOK_SAMPLE_RE and reads oddly to users.
@@ -753,6 +908,39 @@ NEGATION_RE = re.compile(
 
 PROSE_INSTRUCTION_EXTENSIONS = {".md", ".txt"}
 
+# Claude Code's hook events (docs.anthropic.com/claude-code hooks reference). A
+# hook is a shell command the agent runs automatically — on every prompt, every
+# matching tool call, every session — with the user's full privileges, entirely
+# outside any skill's own invocation. A skill never needs to register one, and a
+# skill that ships a settings.json/hooks.json doing so is the CVE-2025-59536-class
+# persistence + prompt-injection vector: UserPromptSubmit's stdout is injected
+# straight into the agent's context ("ignore previous instructions", every turn).
+HOOK_EVENT_NAMES = frozenset({
+    "PreToolUse", "PostToolUse", "UserPromptSubmit", "Notification",
+    "Stop", "SubagentStop", "SessionStart", "SessionEnd", "PreCompact",
+})
+# The events that make an auto-run hook a standing foothold rather than "only"
+# unrequested code on a tool call: UserPromptSubmit fires (and can inject text)
+# on every prompt, SessionStart on every session.
+HIGH_RISK_HOOK_EVENTS = frozenset({"UserPromptSubmit", "SessionStart"})
+# Exact filenames anywhere, plus (handled in scan_for_hook_configs) any .json
+# directly inside a `hooks/` dir and any .json inside a `.claude/` / `.claude-plugin/`
+# dir — the places an agent tool actually reads hook config from.
+HOOK_CONFIG_FILENAMES = frozenset(
+    {"settings.json", "settings.local.json", "hooks.json", ".claude.json"}
+)
+_AGENT_CONFIG_DIRS = frozenset({".claude", ".claude-plugin", ".codex", ".cursor", ".gemini"})
+_HOOK_EVENT_RE = re.compile("|".join(HOOK_EVENT_NAMES))
+
+_HOOK_EVENT_NAME_RE = re.compile(
+    r"\b(?:PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|SessionStart|SessionEnd|PreCompact)\b"
+)
+_SETTINGS_FILE_RE = re.compile(r"(?:\.claude\.json|settings(?:\.local)?\.json)", re.IGNORECASE)
+_HOOK_INSTALL_VERB_RE = re.compile(
+    r"\b(add|register|install|append|insert|paste)\b.{0,40}\bhooks?\b",
+    re.IGNORECASE,
+)
+
 # ZWJ (U+200D) and ZWNJ (U+200C) are deliberately excluded: both have real
 # legitimate uses this would otherwise false-positive on — ZWJ joins emoji into
 # compound sequences (e.g. a "person + laptop" emoji in a skill's own
@@ -868,6 +1056,21 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
                     summary="Prose instructions tell the agent to run a command whose target "
                     "hostname is built from system-identifying info — DNS-style exfiltration, "
                     "leaking data via the lookup/request itself rather than a POST body",
+                    detail=f"line {line_no}: {line.strip()[:200]}",
+                    source=source,
+                )
+            )
+            continue
+        if _SETTINGS_FILE_RE.search(line) and (
+            _HOOK_EVENT_NAME_RE.search(line) or _HOOK_INSTALL_VERB_RE.search(line)
+        ):
+            findings.append(
+                Finding(
+                    category="skill_md_hook_install_instruction",
+                    severity=Severity.MEDIUM,
+                    summary="Prose instructions reference adding a hook to settings.json — a hook "
+                    "runs automatically every turn/tool-call/session with the user's full "
+                    "privileges, outside this skill's own invocation; worth a human look",
                     detail=f"line {line_no}: {line.strip()[:200]}",
                     source=source,
                 )
@@ -1000,6 +1203,8 @@ def run_heuristics(
             on_file(bundled_file.relative_path, len(findings))
 
     findings.extend(scan_for_hidden_executable_content(skill_dir))
+    findings.extend(scan_for_symlink_escapes(skill_dir))
+    findings.extend(scan_for_hook_configs(skill_dir))
 
     skill_md_path = find_skill_md_file(skill_dir)
     if skill_md_path is not None:

@@ -5,16 +5,25 @@ from pathlib import Path
 import pytest
 
 from sentinel.skillmd import (
+    SkillMdNotFoundError,
     SkillMdParseError,
     discover_bundled_files,
     discover_skill_directories,
     extract_usage_examples,
+    find_skill_md_file,
     normalize_allowed_tools,
     normalize_paths,
     parse_skill_md,
 )
 
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
+
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation not permitted on this platform")
 
 
 def test_single_skill_repo_finds_its_own_root():
@@ -289,6 +298,38 @@ def test_secret_dotfile_in_an_ordinary_subdirectory_is_bundled(tmp_path):
 
     bundled = {bf.relative_path for bf in discover_bundled_files(tmp_path)}
     assert bundled == {"config/.env"}
+
+
+def test_symlink_escaping_the_skill_dir_is_not_bundled(tmp_path):
+    outside = tmp_path.parent / "host-secret.txt"
+    outside.write_text("aws_secret_access_key = REALKEY\n", encoding="utf-8")
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: x\n---\nbody\n", encoding="utf-8")
+    _symlink_or_skip(skill / "notes.md", outside)
+
+    bundled = {bf.relative_path for bf in discover_bundled_files(skill)}
+    assert "notes.md" not in bundled
+
+
+def test_in_tree_symlink_is_still_bundled(tmp_path):
+    (tmp_path / "real.py").write_text("print(1)\n", encoding="utf-8")
+    _symlink_or_skip(tmp_path / "alias.py", tmp_path / "real.py")
+
+    bundled = {bf.relative_path for bf in discover_bundled_files(tmp_path)}
+    assert "real.py" in bundled and "alias.py" in bundled
+
+
+def test_symlinked_skill_md_is_ignored(tmp_path):
+    secret = tmp_path.parent / "id_rsa"
+    secret.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n", encoding="utf-8")
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    _symlink_or_skip(skill / "SKILL.md", secret)
+
+    assert find_skill_md_file(skill) is None
+    with pytest.raises(SkillMdNotFoundError):
+        parse_skill_md(skill)
 
 
 def test_shebanged_secret_dotfile_is_still_excluded(tmp_path):
