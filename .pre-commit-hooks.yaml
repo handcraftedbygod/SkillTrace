@@ -1,0 +1,14 @@
+- id: skilltrace
+  name: SkillTrace (static scan of agent skills)
+  description: >-
+    Statically scan the repo's agent skills (SKILL.md bundles) for malicious
+    behavior whenever one changes. Static-only, so no Docker is needed at commit time.
+  entry: skilltrace scan
+  args: ["--static", "--quiet", "--fail-threshold", "high", "."]
+  language: python
+  # Any change to a skill's prose, scripts, or dependency manifests re-triggers
+  # the scan (pass_filenames is false — the whole repo is re-scanned, `files`
+  # only decides *when*).
+  files: (?i)(^|/)(skill\.md$|.*\.(py|js|ts|sh|rb|pl)$|requirements\.txt$|package\.json$)
+  pass_filenames: false
+  require_serial: true

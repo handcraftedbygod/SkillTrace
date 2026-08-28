@@ -45,6 +45,7 @@ from sentinel.report import (
     render_json_multi,
     render_markdown_multi,
 )
+from sentinel.sarif import render_sarif
 from sentinel.sandbox import (
     DIFFERENTIAL_CPUS,
     DIFFERENTIAL_ENV,
@@ -88,6 +89,7 @@ _SCAN_EXAMPLES = [
     ("skilltrace scan <git-url>", "scan a skill (or a whole collection repo) from git"),
     ("skilltrace scan ./my-skill --fail-threshold high", "exit non-zero for CI gating"),
     ("skilltrace scan ./my-skill --json -o report.json", "machine-readable output to a file"),
+    ("skilltrace scan ./my-skill --sarif -o skilltrace.sarif", "SARIF for GitHub code scanning / CI"),
     (
         "skilltrace scan ./my-skill --compare-to report.json",
         "diff against a prior scan, for periodic re-scanning",
@@ -260,7 +262,16 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     )
 
     output = scan.add_argument_group("Output")
-    output.add_argument("--json", action="store_true", help="Output the report as JSON instead of Markdown")
+    report_format = output.add_mutually_exclusive_group()
+    report_format.add_argument(
+        "--json", action="store_true", help="Output the report as JSON instead of Markdown"
+    )
+    report_format.add_argument(
+        "--sarif",
+        action="store_true",
+        help="Output SARIF 2.1.0 instead of Markdown — for GitHub code scanning / CI security dashboards "
+        "(pair with github/codeql-action/upload-sarif, or the bundled action.yml)",
+    )
     output.add_argument("-o", "--output", metavar="FILE", help="Write the report to FILE instead of stdout")
     output.add_argument(
         "--html",
@@ -561,11 +572,17 @@ def _run_scan(args: argparse.Namespace) -> int:
         # signal rather than progress noise.
         stderr_console.print(Text("HTML report written to ") + file_link(args.html))
 
-    if args.output:
-        output = render_json_multi(reports) if args.json else render_markdown_multi(reports)
-        Path(args.output).write_text(output, encoding="utf-8")
+    if args.sarif:
+        rendered_report = render_sarif(reports)
     elif args.json:
-        sys.stdout.buffer.write(render_json_multi(reports).encode("utf-8", errors="replace"))
+        rendered_report = render_json_multi(reports)
+    else:
+        rendered_report = None  # Markdown/terminal, handled per-destination below
+
+    if args.output:
+        Path(args.output).write_text(rendered_report or render_markdown_multi(reports), encoding="utf-8")
+    elif rendered_report is not None:
+        sys.stdout.buffer.write(rendered_report.encode("utf-8", errors="replace"))
         sys.stdout.buffer.write(b"\n")
     else:
         stdout_console = make_console(stderr=False, no_color=args.no_color)
