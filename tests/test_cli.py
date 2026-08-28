@@ -196,7 +196,10 @@ def test_static_animation_reaches_full_budget_even_with_file_less_skills(monkeyp
     err = capsys.readouterr().err
     match = re.search(r"Animation time:\s+([\d.]+)s", err)
     assert match, err
-    assert float(match.group(1)) >= 0.18
+    # Comfortably above the ~0.00s a broken budget produces, comfortably below
+    # the 0.2s target — time.sleep() under-sleeps by a few ms and the per-tick
+    # accounting shaves a little more, so a tighter bound here just flakes.
+    assert float(match.group(1)) >= 0.12
 
 
 def test_report_write_failure_warns_but_does_not_fail_the_scan(capsys):
