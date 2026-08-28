@@ -232,10 +232,38 @@ def _body_looks_like_secret(body_base64: str) -> bool:
     return any(part in decoded for part in SECRET_LOOKING_RE_PARTS)
 
 
+def _skill_unreadable(result: SandboxRunResult) -> bool:
+    """The skill runs as an unprivileged user (see docker/); if the host mounted
+    the skill dir with permissions that user can't read, entrypoint.sh exits 96
+    up front, and any file open under /skill comes back EACCES. Either way the
+    run told us nothing about the skill and must not read as clean."""
+    if result.exit_code == 96:
+        return True
+    return any(
+        e.syscall == "openat"
+        and ("EACCES" in e.result or "EPERM" in e.result)
+        and '"/skill' in e.raw_args
+        for e in result.strace_events
+    )
+
+
 def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
     """Turn one sandboxed run's raw observations into report-ready Findings."""
     findings: list[Finding] = []
     source = f"invocation: {result.invocation}"
+
+    if _skill_unreadable(result):
+        findings.append(
+            Finding(
+                category="sandbox_no_trace_data",
+                severity=Severity.HIGH,
+                summary=f"`{result.invocation}` could not be read or run inside the sandbox — the "
+                "skill directory's permissions block the unprivileged sandbox user; treat this "
+                "result as inconclusive, not as a clean bill of health",
+                source=source,
+            )
+        )
+        return findings
 
     if result.timed_out:
         findings.append(

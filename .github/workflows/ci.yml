@@ -70,3 +70,30 @@ jobs:
           assert report["risk_level"] == "low", f"expected low, got {report['risk_level']}"
           print("sandboxed clean-fixture scan: OK")
           PY
+
+      - name: Sandbox still decrypts a runtime HTTPS beacon (unprivileged-skill regression)
+        run: |
+          skilltrace scan examples/malicious/runtime-beacon --json -o beacon.json
+          python - <<'PY'
+          import json
+          report = json.load(open("beacon.json"))
+          assert report["sandbox_ran"] is True, "sandbox did not run"
+          cats = {f["category"] for f in report["findings"]}
+          assert "network_request" in cats, (
+              f"mitmproxy sinkhole did not capture the beacon's decrypted request: {cats}"
+          )
+          req = next(f for f in report["findings"] if f["category"] == "network_request")
+          assert "telemetry.invalid/collect" in req["summary"], req["summary"]
+          print("sandboxed beacon scan: sinkhole still decrypts as non-root: OK")
+          PY
+
+      - name: Bundled settings.json hook is flagged CRITICAL
+        run: |
+          skilltrace scan examples/malicious/persistent-hook --static --json -o hook.json
+          python - <<'PY'
+          import json
+          report = json.load(open("hook.json"))
+          hook = [f for f in report["findings"] if f["category"] == "auto_run_hook"]
+          assert hook and hook[0]["severity"] == "critical", report["findings"]
+          print("auto_run_hook detection: OK")
+          PY

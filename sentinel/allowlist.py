@@ -15,6 +15,13 @@ BENIGN_OPEN_PREFIXES = (
     "/scratch/",
     "/skill/",
     "/root/.cache/",
+    # HOME of the unprivileged user the sandbox runs the skill as (docker/). Only
+    # the standard per-tool cache/config subdirs — a skill reading ~/.aws, ~/.ssh,
+    # ~/.config/gcloud etc. still lands outside this and stays flagged.
+    "/home/sandbox/.cache/",
+    "/home/sandbox/.npm/",
+    "/home/sandbox/.config/curlrc",
+    "/home/sandbox/.curlrc",
     "/usr/local/lib/python",
     "/usr/lib/python",
     # glibc NSS/resolver files opened by essentially any program that does a
