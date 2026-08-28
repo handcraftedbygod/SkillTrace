@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import shlex
 import shutil
 import subprocess
 import tempfile
-import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -99,15 +99,23 @@ def build_sandbox_image(docker_dir: Path = DOCKER_DIR, tag: str = IMAGE_TAG) -> 
 def resolve_skill_source(path_or_url: str, workdir: Path) -> Path:
     """Return a local directory for the skill: clones path_or_url if it looks like a
     git URL, otherwise treats it as an existing local path."""
-    if re.match(r"^(https?://|git@|ssh://)", path_or_url):
+    if re.match(r"^(https?://|git://|git@|ssh://)", path_or_url):
         dest = workdir / "skill-source"
-        result = subprocess.run(
-            ["git", "clone", "--depth", "1", path_or_url, str(dest)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        try:
+            result = subprocess.run(
+                # `--` so a URL that starts with `-` can't be read as a git flag;
+                # GIT_TERMINAL_PROMPT=0 so a private/auth-required URL fails fast
+                # instead of blocking on a credential prompt with no TTY.
+                ["git", "clone", "--depth", "1", "--", path_or_url, str(dest)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise SentinelError(f"Timed out cloning {path_or_url} after 180s") from exc
         if result.returncode != 0:
             raise SentinelError(f"Failed to clone {path_or_url}:\n{result.stderr}")
         return dest
