@@ -14,6 +14,16 @@ echo "nameserver 127.0.0.1" > /etc/resolv.conf
 # need to write their logs here.
 chmod 1777 /scratch
 
+# Pre-create the trace logs mode 600, owned by their writers. The traced skill
+# runs as the unprivileged `sandbox` user: it can create files in the sticky
+# /scratch but can't truncate or rewrite ones it doesn't own, so it can't blank
+# a log mid-run to hide what it did. mitmproxy writes its log lazily on the
+# first intercepted request (which may never come), so pre-creating it also
+# guarantees the parser always has a file. dnsmasq opens its own log as root
+# before dropping privileges and writes via the retained fd.
+for f in strace.log mitm.log dnsmasq.log; do : > "/scratch/${f}"; chmod 600 "/scratch/${f}"; done
+chown mitmproxy /scratch/mitm.log
+
 # dnsmasq: every hostname the traced process looks up resolves to loopback,
 # where mitmproxy is listening.
 dnsmasq --conf-file=/etc/dnsmasq.conf --no-daemon &
@@ -65,6 +75,15 @@ wait_for_port "${MITM_PORT}" mitmproxy &
 MITM_WAIT_PID=$!
 wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}"
 
+# The skill runs as `sandbox`, not root — so if the host skill dir was mounted
+# with permissions that user can't read, the candidate would fail to even start
+# and the scan would otherwise look misleadingly clean. Fail loudly instead;
+# sentinel/report.py turns exit 96 into an explicit "inconclusive" finding.
+if ! su -s /bin/sh sandbox -c 'test -r /skill && test -x /skill' 2>/dev/null; then
+    echo "sentinel: /skill is not readable by the unprivileged sandbox user" >&2
+    exit 96
+fi
+
 # Deliberately not `exec`ing strace here: this script must stay alive as a
 # real parent process so dnsmasq/mitmproxy above remain its children rather
 # than getting reparented onto whatever becomes PID 1. If strace itself took
@@ -75,8 +94,13 @@ wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}"
 # with `docker run --init` so a proper init (tini) is the real PID 1; tini
 # stops the container based on this script's own exit, independent of
 # whatever's still running underneath it.
+# -u sandbox: run the candidate as the unprivileged user, not container root
+# (see docker/Dockerfile). strace stays root and traces across the uid drop.
+# ponytail: a skill that genuinely needs root (e.g. `apt install` at import)
+# now fails that step — acceptable, and closer to how a skill actually runs on
+# a user's machine; the failed step is still captured as an execve.
 set +e
-strace -f -tt -s 256 -e trace=execve,connect,openat -o /scratch/strace.log -- "$@"
+strace -f -tt -s 256 -e trace=execve,connect,openat -o /scratch/strace.log -u sandbox -- "$@"
 STRACE_EXIT=$?
 set -e
 
@@ -89,7 +113,8 @@ kill "${DNSMASQ_PID}" "${MITM_PID}" 2>/dev/null || true
 # normalizes this away), the host-side reader is neither of those internal
 # users and gets denied. Flatten to world-readable at the one point that
 # actually crosses the container/host boundary, rather than chasing each
-# writer's own umask.
-chmod 644 /scratch/*.log 2>/dev/null || true
+# writer's own umask. Named explicitly, not a `*.log` glob — chmod follows
+# symlinks, and `sandbox` can plant `/scratch/x.log -> /some/root/file`.
+for f in strace.log mitm.log dnsmasq.log; do chmod 644 "/scratch/${f}" 2>/dev/null || true; done
 
 exit "${STRACE_EXIT}"

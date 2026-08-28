@@ -140,6 +140,42 @@ def test_dns_tunnel_shaped_hostname_is_flagged_high():
     assert "tunnel" in findings[0].summary.lower()
 
 
+def test_unreadable_skill_dir_reads_as_inconclusive_not_clean():
+    # entrypoint.sh exits 96 when the unprivileged sandbox user can't read the
+    # mounted skill dir — this must never render as a clean LOW/0.
+    exit96 = SandboxRunResult(
+        invocation="python3 x.py",
+        exit_code=96,
+        timed_out=False,
+        strace_events=[_execve_event("/usr/bin/sh", ["sh", "-c", "python3 x.py"])],
+        dns_queries=[],
+        http_flows=[],
+    )
+    findings = sandbox_result_findings(exit96)
+    assert [f.category for f in findings] == ["sandbox_no_trace_data"]
+    assert findings[0].severity == Severity.HIGH
+    assert "inconclusive" in findings[0].summary
+
+    eacces = SandboxRunResult(
+        invocation="python3 x.py",
+        exit_code=1,
+        timed_out=False,
+        strace_events=[
+            _execve_event("/usr/bin/sh", ["sh"]),
+            StraceEvent(
+                pid="1",
+                timestamp="0",
+                syscall="openat",
+                raw_args='AT_FDCWD, "/skill/x.py", O_RDONLY',
+                result="-1 EACCES (Permission denied)",
+            ),
+        ],
+        dns_queries=[],
+        http_flows=[],
+    )
+    assert [f.category for f in sandbox_result_findings(eacces)] == ["sandbox_no_trace_data"]
+
+
 def test_differential_ignores_the_containers_own_hostname_lookup():
     # Regression: the baseline pass gets a random container hostname, the varied
     # pass gets "build-worker-04" — a skill calling socket.getfqdn() would look

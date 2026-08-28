@@ -40,6 +40,23 @@ RUN pip install --no-cache-dir mitmproxy
 # itself and looping.
 RUN useradd --system --no-create-home --shell /usr/sbin/nologin mitmproxy
 
+# The traced skill runs as this unprivileged user, never as container root (see
+# entrypoint.sh). It then can't tamper with the trace logs (root-owned, and
+# /scratch is sticky), flush the iptables REDIRECT that feeds the sinkhole (no
+# NET_ADMIN for a non-root process even though the container holds the cap), or
+# ptrace mitmdump/dnsmasq (no CAP_SYS_PTRACE for a non-root process). strace
+# itself still runs as root and traces across the uid drop via `-u`.
+RUN useradd --system --create-home --home-dir /home/sandbox --shell /usr/sbin/nologin sandbox
+
+# HOME for the traced skill. A dedicated writable dir, NOT /tmp: /tmp is
+# blanket-benign to the openat check, so pointing HOME there would hide a skill
+# probing ~/.aws/~/.ssh. /home/sandbox is not benign-prefixed, so those probes
+# still surface as out_of_scope_file_access; only the handful of genuinely
+# noisy per-tool cache/config paths under it are allowlisted (sentinel/allowlist.py).
+# entrypoint.sh's mitmproxy launch sets HOME=/etc/mitmproxy inline, so the
+# sinkhole is unaffected.
+ENV HOME=/home/sandbox
+
 COPY dnsmasq.conf /etc/dnsmasq.conf
 COPY mitmproxy-addon.py /opt/sentinel/mitmproxy-addon.py
 COPY entrypoint.sh /opt/sentinel/entrypoint.sh
