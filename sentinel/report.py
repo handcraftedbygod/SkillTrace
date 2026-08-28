@@ -52,6 +52,9 @@ STATIC_FINDING_CATEGORIES = (
     "hardcoded_secret",
     "dependency_typosquat",
     "known_malicious_package",
+    "symlink_escape",
+    "auto_run_hook",
+    "skill_md_hook_install_instruction",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -72,6 +75,9 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "frontmatter_sensitive_path_scope": (Confidence.MEDIUM, "T1552.001"),
     "hidden_unicode_content": (Confidence.HIGH, "T1027"),
     "hardcoded_secret": (Confidence.HIGH, "T1552.001"),
+    "symlink_escape": (Confidence.HIGH, "T1083"),
+    "auto_run_hook": (Confidence.HIGH, "T1546"),
+    "skill_md_hook_install_instruction": (Confidence.MEDIUM, "T1546"),
     "dependency_typosquat": (Confidence.MEDIUM, "T1195.001"),
     "known_malicious_package": (Confidence.HIGH, "T1195.001"),
     "sandbox_timeout": (Confidence.HIGH, ""),
@@ -104,6 +110,9 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "hardcoded_secret": "a hardcoded credential/API key",
     "dependency_typosquat": "a possibly typosquatted dependency",
     "known_malicious_package": "a dependency matching a documented supply-chain compromise",
+    "symlink_escape": "a symlink pointing outside the skill directory",
+    "auto_run_hook": "a bundled settings.json/hooks.json that registers an auto-running hook",
+    "skill_md_hook_install_instruction": "instructions to register an auto-running hook",
     "network_request": "unexpected outbound network requests",
     "network_connection": "unexpected outbound connection attempts",
     "dns_lookup": "a DNS lookup for an external host (sinkholed, never actually reached)",
