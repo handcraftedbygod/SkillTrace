@@ -61,6 +61,7 @@ For the deeper design rationale behind this (why `strace` over eBPF, why severit
 - 🔒 **Zero real network risk** — `--network none` by default, every DNS lookup sinkholed to loopback; real egress is structurally impossible regardless of what a malicious skill tries
 - ⚡ **`--static` mode needs no Docker** — a fast static-only pass alone, for a quick pre-check or a Docker-free environment
 - 📄 **HTML, JSON, and Markdown reports on every scan, no flags needed** — self-contained, no external assets, auto-saved to `.skilltrace/reports/` alongside a real-time file-count progress bar and an end-of-scan summary
+- 🔁 **CI-native** — `--sarif` emits SARIF 2.1.0 for **GitHub code scanning** (findings as PR annotations and tracked Security-tab alerts), a one-line composite [`action.yml`](action.yml), a `--fail-threshold` exit-code gate, `--compare-to` for new-since-last-scan diffs, and a [pre-commit](https://pre-commit.com) hook — see [CI integration](#ci-integration)
 - ✅ **Validated at scale**: 11,429 real skills scanned across the public ecosystem, zero malicious findings, real false positives found and fixed along the way rather than hidden (see [Real-world findings](#real-world-findings))
 
 ## Install
@@ -241,7 +242,28 @@ Deliberately cut, with upgrade paths, rather than silently simplified:
 
 ## CI integration
 
-See [`.github/workflows/skill-ci.yml.example`](.github/workflows/skill-ci.yml.example), a drop-in GitHub Action that scans a skill repo on every PR and fails the build above a configurable risk threshold (`--fail-threshold`). GitHub-hosted runners have Docker working by default.
+**Composite GitHub Action** — the repo ships an [`action.yml`](action.yml), so a whole scan-and-report step is one `uses:`:
+
+```yaml
+- uses: handcraftedbygod/SkillTrace@v1
+  with:
+    path: .
+    fail-threshold: high
+# needs: permissions: { security-events: write, contents: read }
+```
+
+It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a SARIF report to **GitHub code scanning** — findings then show up as inline PR annotations and as tracked alerts in the repo's Security tab, deduplicated across scans (a runtime `network_request` to an unknown host becomes a code-scanning alert on the PR that added the skill). `github/codeql-action/upload-sarif` is invoked for you. For a hand-rolled workflow instead, see [`.github/workflows/skill-ci.yml.example`](.github/workflows/skill-ci.yml.example); GitHub-hosted runners have Docker working by default.
+
+**SARIF anywhere** — `skilltrace scan <target> --sarif -o skilltrace.sarif` emits SARIF 2.1.0 directly (mutually exclusive with `--json`). Rules carry their MITRE ATT&CK technique as a tag and a `security-severity` score so GitHub buckets alerts as Critical/High/Medium/Low; a collection scan merges every skill's findings into one SARIF run.
+
+**pre-commit** — add SkillTrace to [`.pre-commit-config.yaml`](https://pre-commit.com) for a static (Docker-free) gate whenever a `SKILL.md` changes:
+
+```yaml
+- repo: https://github.com/handcraftedbygod/SkillTrace
+  rev: v1
+  hooks:
+    - id: skilltrace
+```
 
 For a periodic re-scan of an already-cleared skill (a `schedule:`-triggered workflow, say) rather than a per-PR gate, save each scan's `--json`/`-o` report and pass the previous one to the next run via `--compare-to prior-report.json` — it diffs findings against that prior scan and highlights specifically what's new, so a skill that goes bad after publication (a self-updating `git pull` skill, for instance) doesn't require diffing two full reports by hand. See [Roadmap](#roadmap)'s re-scan-on-update item for what this does and doesn't cover.
 
@@ -355,6 +377,7 @@ SkillTrace isn't the only project working on this problem, and an earlier versio
 
 - **[MalSkillBench](https://arxiv.org/abs/2606.07131)** (2026) verifies its malicious-skill labels by running each sample in a Docker sandbox under syscall monitoring plus an LLM judge, then releases the resulting dataset, 7,944 skills (3,214 pipeline-verified malicious, 703 malicious found in the wild, 4,000 matched benign) as a benchmark for others to evaluate against. It's a measurement resource, not a shipped scanning tool.
 - **[AgentSkillsScanner](https://github.com/sumleo/AgentSkillsScanner)**, behind the [MaliciousAgentSkillsBench](https://github.com/protectskills/MaliciousAgentSkillsBench) dataset and a USENIX Security 2026 paper, is the closest prior art to this project's own pipeline shape: static rules, Docker-sandboxed dynamic execution with network/file monitoring, and Claude-based LLM review, run at real scale (98,380 skills crawled, 157 confirmed malicious). Two concrete differences remain: its network capture is PCAP-level, encrypted traffic, no visibility into HTTPS request bodies, where SkillTrace decrypts via a local mitmproxy CA; and it's built as a registry-scale research/audit framework (crawler, mapper, download queue) rather than something installed and run against one skill or repo before installing it, or wired into CI.
+- **[SkillSpector](https://github.com/NVIDIA/SkillSpector)** (NVIDIA) is the most prominent tool in this space and the one to check SkillTrace against directly. It runs a two-stage pipeline — fast static analysis (71 patterns across 17 categories: prompt injection, exfiltration, supply chain, dangerous-code AST, taint tracking, YARA signatures, plus MCP least-privilege and tool-poisoning checks) then an optional LLM semantic stage — with live OSV.dev CVE lookups, SARIF output, glob/fingerprint false-positive baselines, and an MCP-server mode so an agent can gate its own skill installs on a scan. It's part of NVIDIA's Verified Skills pipeline, which also *signs* skills that pass and publishes them to a catalog. What it deliberately doesn't do is execute the skill: there's no sandbox, no strace, no observed syscalls — its "taint tracking" is static dataflow over the source, not a runtime trace. So the split with SkillTrace is clean and the same one this whole README is about: SkillSpector is the stronger, better-resourced *appearance*-and-static-dataflow analyzer (and its MCP least-privilege/tool-poisoning coverage and signing pipeline are genuinely beyond this project's scope); SkillTrace is the one that actually runs the skill and reports observed behavior — decrypted HTTPS bodies, real `execve`/`connect`/`openat` syscalls, out-of-scope file reads — which is exactly the category the SkillCloak paper shows static and LLM analysis can't cover. Running the same skills through both and diffing is on the [wishlist](docs/DESIGN.md) alongside the other comparison runs that haven't been done.
 - **[SkillFortify](https://arxiv.org/abs/2603.00195)** takes a different, complementary approach: formal static analysis (an agent-dependency graph with SAT-based resolution, information-flow analysis, a capability-based sandboxing model) rather than runtime behavioral tracing, evaluated on its own 540-skill benchmark (270 malicious, 270 benign, across Claude, MCP, and OpenClaw formats).
 - **[SkillSieve](https://arxiv.org/abs/2604.06550)** layers static triage (regex, AST, and metadata) with a multi-model LLM jury for the harder cases, again without a sandboxed dynamic-execution stage of its own.
 - **[SkillScan](https://github.com/NMitchem/SkillScan)** (March 2026) runs a three-stage pipeline: static analysis (59 YARA rules across 7 categories), an LLM "Predict" stage that has a model role-play the agent to simulate runtime behavior without executing anything (catching delayed/temporal triggers a single real invocation might miss), then a Docker sandbox "Test" stage using honeypot canary files (planted fake credentials; flags a skill that reads or exfiltrates them). Core difference: SkillTrace never simulates behavior, it only reports syscalls actually observed from a real sandboxed run. Worth naming plainly, not as a dig: SkillScan's own docs disclose its sandbox stage requires Docker Desktop and is "not available in CI," silently degrading to static-plus-predict-only without it — the same class of silent-degradation risk SkillTrace itself found and fixed in its own pipeline this year (a skill with no invocable candidate used to skip the sandbox with no visible signal; it now emits an explicit `sandbox_not_attempted` finding instead).
