@@ -103,7 +103,7 @@ def test_a_couple_of_scattered_opens_stay_individual():
 
 
 def _dns(name: str, qtype: str = "A") -> DnsQuery:
-    return DnsQuery(timestamp="00:00:00", qtype=qtype, name=name, answer="127.0.0.1")
+    return DnsQuery(qtype=qtype, name=name, answer="127.0.0.1")
 
 
 def test_dns_lookup_for_an_external_host_becomes_a_finding():
@@ -646,6 +646,21 @@ def test_markdown_labels_unchecked_sections_when_sandbox_did_not_run():
     assert output.count("Not checked (--static).") == 3
     assert "No network activity observed." not in output
     assert "Nothing unusual observed." not in output
+
+
+def test_unchecked_sections_say_no_entrypoint_not_static_on_a_full_scan():
+    # A full (non-static) scan of a skill with nothing invocable adds a
+    # sandbox_not_attempted finding and leaves sandbox_ran False — the section
+    # placeholders must not then claim the scan was --static.
+    findings = [Finding(category="sandbox_not_attempted", severity=Severity.MEDIUM, summary="x")]
+    report = build_report(Path("/tmp/skill"), _metadata(), findings, None, [], sandbox_ran=False)
+    markdown = render_markdown(report)
+    html_output = render_html(report)
+    assert "Not checked (--static)." not in markdown
+    assert "Not checked (--static)." not in html_output
+    # The subprocess section renders the finding itself; network + file sections
+    # get the placeholder that names the real reason.
+    assert markdown.count("no bundled script, --invoke flag, or SKILL.md usage example") == 2
 
 
 def test_markdown_shows_clean_state_when_sandbox_ran_and_found_nothing():

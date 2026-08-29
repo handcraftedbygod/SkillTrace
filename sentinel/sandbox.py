@@ -187,7 +187,6 @@ class StraceEvent:
 
 @dataclass
 class DnsQuery:
-    timestamp: str
     qtype: str
     name: str
     answer: str
@@ -390,7 +389,6 @@ def parse_dnsmasq_log(path: Path) -> list[DnsQuery]:
         if query_match:
             queries.append(
                 DnsQuery(
-                    timestamp=line.split(" ", 1)[0] if " " in line else "",
                     qtype=query_match.group("qtype"),
                     name=query_match.group("name"),
                     answer="",
