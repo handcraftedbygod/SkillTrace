@@ -464,6 +464,52 @@ def test_malformed_package_json_is_not_flagged_and_does_not_raise(tmp_path):
     assert scan_file_for_dependency_typosquats(path) == []
 
 
+def test_pyproject_pep621_typo_is_flagged(tmp_path):
+    path = tmp_path / "pyproject.toml"
+    path.write_text(
+        '[project]\nname = "x"\ndependencies = ["flask>=3", "reqeusts==2.31.0"]\n'
+        '[project.optional-dependencies]\ndev = ["pytest>=8"]\n',
+        encoding="utf-8",
+    )
+    findings = scan_file_for_dependency_typosquats(path)
+    assert len(findings) == 1
+    assert "requests" in findings[0].summary
+
+
+def test_pyproject_pep621_pinned_known_malicious_version_is_flagged(tmp_path):
+    path = tmp_path / "pyproject.toml"
+    path.write_text('[project]\ndependencies = ["guardrails-ai==0.10.1"]\n', encoding="utf-8")
+    findings = scan_file_for_dependency_typosquats(path)
+    assert len(findings) == 1
+    assert findings[0].category == "known_malicious_package"
+    assert "GHSA-xmpw-2vmm-p4p6" in findings[0].summary
+
+
+def test_pyproject_pep621_loose_specifier_for_known_malicious_package_is_not_flagged(tmp_path):
+    path = tmp_path / "pyproject.toml"
+    path.write_text('[project]\ndependencies = ["guardrails-ai>=0.10.1"]\n', encoding="utf-8")
+    findings = scan_file_for_dependency_typosquats(path)
+    assert "known_malicious_package" not in {f.category for f in findings}
+
+
+def test_pyproject_poetry_section_typo_is_flagged(tmp_path):
+    path = tmp_path / "pyproject.toml"
+    path.write_text(
+        '[tool.poetry.dependencies]\npython = "^3.10"\nreqeusts = "^2.31"\n'
+        '[tool.poetry.group.dev.dependencies]\npytest = "^8.0"\n',
+        encoding="utf-8",
+    )
+    findings = scan_file_for_dependency_typosquats(path)
+    assert len(findings) == 1
+    assert "requests" in findings[0].summary
+
+
+def test_malformed_pyproject_toml_is_not_flagged_and_does_not_raise(tmp_path):
+    path = tmp_path / "pyproject.toml"
+    path.write_text("[project\ndependencies = [", encoding="utf-8")
+    assert scan_file_for_dependency_typosquats(path) == []
+
+
 def test_dependency_typosquat_in_non_text_extension_is_not_flagged(tmp_path):
     path = tmp_path / "logo.png"
     path.write_bytes(b"pip install reqeusts")
