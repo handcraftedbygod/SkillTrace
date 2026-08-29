@@ -30,7 +30,14 @@ from rich.text import Text
 
 from sentinel import __version__
 from sentinel.findings import Severity
-from sentinel.report import DIAGNOSTIC_CATEGORIES, Report, ReportComparison, collection_risk, risk_guidance
+from sentinel.report import (
+    DIAGNOSTIC_CATEGORIES,
+    Report,
+    ReportComparison,
+    collection_risk,
+    risk_guidance,
+    sandbox_had_no_entrypoint,
+)
 
 SEVERITY_STYLE = {
     Severity.LOW: "green",
@@ -430,7 +437,13 @@ def _scan_summary_grid(report: Report) -> Table:
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="dim")
     grid.add_column()
-    grid.add_row("Sandbox:", "ran" if report.sandbox_ran else "not run (--static)")
+    if report.sandbox_ran:
+        sandbox_status = "ran"
+    elif sandbox_had_no_entrypoint(report):
+        sandbox_status = "not run (nothing invocable to sandbox)"
+    else:
+        sandbox_status = "not run (--static)"
+    grid.add_row("Sandbox:", sandbox_status)
     grid.add_row(
         "Semantic review:", "ran" if report.semantic_review_ran else "not run (--semantic-review to enable)"
     )

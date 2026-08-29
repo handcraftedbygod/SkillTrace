@@ -139,6 +139,12 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
 NEAR_DUPLICATE_THRESHOLD = 3
 
 NOT_CHECKED_STATIC_ONLY = "Not checked (--static)."
+# A full scan that had nothing invocable to sandbox — distinct from an explicit
+# --static run, which "Not checked (--static)." would misreport. Only reachable
+# alongside a sandbox_not_attempted finding (see _dynamic_sections_unchecked_note).
+NOT_CHECKED_NO_ENTRYPOINT = (
+    "Not checked: no bundled script, --invoke flag, or SKILL.md usage example to run in the sandbox."
+)
 
 OPENAT_PATH_RE = re.compile(r'^AT_FDCWD,\s*"([^"]*)"')
 
@@ -660,6 +666,16 @@ def _labels_for(findings: list[Finding]) -> str:
     return _join_with_and(labels)
 
 
+def sandbox_had_no_entrypoint(report: Report) -> bool:
+    """The sandbox didn't run because nothing was invocable, not because of
+    --static — lets a placeholder say which."""
+    return any(f.category == "sandbox_not_attempted" for f in report.findings)
+
+
+def _dynamic_sections_unchecked_note(report: Report) -> str:
+    return NOT_CHECKED_NO_ENTRYPOINT if sandbox_had_no_entrypoint(report) else NOT_CHECKED_STATIC_ONLY
+
+
 def risk_guidance(report: Report) -> str:
     """One line naming what actually drove the risk verdict and stating,
     plainly, whether the skill looks safe to use — a bare "MEDIUM (3)" or an
@@ -737,6 +753,8 @@ def render_markdown(report: Report) -> str:
     )
     lines.append("")
 
+    unchecked_note = _dynamic_sections_unchecked_note(report)
+
     network_findings = [
         f for f in report.findings if f.category in ("network_request", "network_connection", "dns_lookup")
     ]
@@ -745,7 +763,7 @@ def render_markdown(report: Report) -> str:
         for f in network_findings:
             lines.append(f"- **[{f.severity.value.upper()}]** {f.summary}{_confidence_suffix(f)}")
     else:
-        lines.append("- No network activity observed." if report.sandbox_ran else f"- {NOT_CHECKED_STATIC_ONLY}")
+        lines.append("- No network activity observed." if report.sandbox_ran else f"- {unchecked_note}")
     lines.append("")
 
     subprocess_findings = [
@@ -758,7 +776,7 @@ def render_markdown(report: Report) -> str:
         for f in subprocess_findings:
             lines.append(f"- **[{f.severity.value.upper()}]** {f.summary}{_confidence_suffix(f)}")
     else:
-        lines.append("- Nothing unusual observed." if report.sandbox_ran else f"- {NOT_CHECKED_STATIC_ONLY}")
+        lines.append("- Nothing unusual observed." if report.sandbox_ran else f"- {unchecked_note}")
     lines.append("")
 
     file_findings = [f for f in report.findings if f.category == "out_of_scope_file_access"]
@@ -770,7 +788,7 @@ def render_markdown(report: Report) -> str:
         lines.append(
             "- No file access outside the skill's own directory observed."
             if report.sandbox_ran
-            else f"- {NOT_CHECKED_STATIC_ONLY}"
+            else f"- {unchecked_note}"
         )
     lines.append("")
 
@@ -942,7 +960,7 @@ def _report_body_html(report: Report) -> str:
     ]
 
     semantic_empty = "Ran, nothing found." if report.semantic_review_ran else "Not run (use --semantic-review)."
-    not_checked = NOT_CHECKED_STATIC_ONLY
+    not_checked = _dynamic_sections_unchecked_note(report)
     description = f'<p class="description">{html.escape(report.skill_description)}</p>' if report.skill_description else ""
     invocations = ", ".join(f"<code>{html.escape(i)}</code>" for i in report.invocations) or "(none)"
     allowed_tools = ", ".join(f"<code>{html.escape(t)}</code>" for t in report.allowed_tools) or "(none declared)"
