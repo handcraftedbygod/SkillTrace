@@ -97,3 +97,21 @@ jobs:
           assert hook and hook[0]["severity"] == "critical", report["findings"]
           print("auto_run_hook detection: OK")
           PY
+
+  composite-action:
+    # The composite action.yml is otherwise untested — it installs SkillTrace
+    # from its own checked-out tree (github.action_path) and builds the scan
+    # argv itself, both easy to break silently. Run it against `uses: ./` on a
+    # clean fixture, static so no Docker is needed, threshold cleared so it
+    # never fails the build on findings.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          path: examples/clean/word-counter
+          static: "true"
+          fail-threshold: ""
+          upload-sarif: "false"
+      - name: SARIF was produced
+        run: test -s skilltrace.sarif && python -c "import json,sys; json.load(open('skilltrace.sarif'))"
