@@ -29,6 +29,8 @@ IMAGE_TAG = "skilltrace-sandbox"
 INTERPRETER_BY_SUFFIX = {
     ".py": "python3",
     ".js": "node",
+    ".mjs": "node",
+    ".cjs": "node",
     ".sh": "sh",
 }
 

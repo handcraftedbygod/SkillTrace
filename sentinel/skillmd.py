@@ -11,7 +11,7 @@ import yaml
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n?(.*)", re.DOTALL)
 
-SCRIPT_EXTENSIONS = {".py", ".js", ".ts", ".sh", ".rb", ".pl"}
+SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".rb", ".pl"}
 
 USAGE_HEADING_RE = re.compile(r"^#{1,6}\s*(usage|examples?)\b", re.IGNORECASE)
 FENCED_CODE_RE = re.compile(r"```(?:[\w+-]*)\n(.*?)```", re.DOTALL)
