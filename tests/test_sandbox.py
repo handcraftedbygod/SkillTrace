@@ -223,3 +223,12 @@ def test_build_invocation_candidates_skips_templates_directory():
     ]
     candidates = build_invocation_candidates(Path("/skill"), bundled, "", None)
     assert candidates == ["python3 scripts/real_example.py"]
+
+
+def test_build_invocation_candidates_runs_esm_and_cjs_with_node():
+    # nodejs is in the sandbox image and runs .mjs/.cjs natively; a skill whose
+    # entrypoint is an ES module was previously classified as a script but had no
+    # interpreter, so it never actually ran in the sandbox.
+    bundled = [_bundled_script("index.mjs"), _bundled_script("lib/helper.cjs")]
+    candidates = build_invocation_candidates(Path("/skill"), bundled, "", None)
+    assert candidates == ["node index.mjs", "node lib/helper.cjs"]

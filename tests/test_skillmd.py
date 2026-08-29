@@ -320,6 +320,14 @@ def test_dotenv_template_variants_are_still_excluded(tmp_path):
     assert discover_bundled_files(tmp_path) == []
 
 
+def test_esm_and_cjs_modules_are_classified_as_scripts(tmp_path):
+    for name in ("index.mjs", "helper.cjs"):
+        (tmp_path / name).write_text("console.log(1)\n", encoding="utf-8")
+
+    scripts = {bf.relative_path for bf in discover_bundled_files(tmp_path) if bf.is_script}
+    assert scripts == {"index.mjs", "helper.cjs"}
+
+
 def test_symlink_escaping_the_skill_dir_is_not_bundled(tmp_path):
     outside = tmp_path.parent / "host-secret.txt"
     outside.write_text("aws_secret_access_key = REALKEY\n", encoding="utf-8")
