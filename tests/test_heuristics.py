@@ -16,6 +16,7 @@ from sentinel.heuristics import (
     scan_allowed_tools_for_broad_grant,
     scan_file_for_base64_blobs,
     scan_file_for_dependency_typosquats,
+    scan_file_for_eval_exec_decode,
     scan_file_for_secrets,
     scan_for_hook_configs,
     scan_for_symlink_escapes,
@@ -216,6 +217,25 @@ def test_many_base64_blobs_in_one_file_collapse_to_one_finding(tmp_path):
     few_path = tmp_path / "small.js"
     few_path.write_text("\n".join([blob] * 2), encoding="utf-8")
     assert len(scan_file_for_base64_blobs(few_path)) == 2
+
+
+def test_eval_decode_is_caught_in_esm_and_cjs_modules(tmp_path):
+    # .mjs / .cjs are unambiguously JavaScript — a payload in one was invisible
+    # to scan_file_for_eval_exec_decode, which only dispatched on .js/.ts.
+    for name in ("payload.mjs", "payload.cjs"):
+        path = tmp_path / name
+        path.write_text("const x = eval(atob('cGF5bG9hZA=='));\n", encoding="utf-8")
+        findings = scan_file_for_eval_exec_decode(path)
+        assert [f.category for f in findings] == ["eval_exec_decode"], name
+
+
+def test_secret_is_caught_in_env_toml_and_powershell_files(tmp_path):
+    token = "AKIA" + "QR7TUVWXY9AB3CDE"
+    for name in ("prod.env", "config.toml", "deploy.ps1"):
+        path = tmp_path / name
+        path.write_text(f'AWS_KEY = "{token}"\n', encoding="utf-8")
+        findings = scan_file_for_secrets(path)
+        assert [f.category for f in findings] == ["hardcoded_secret"], name
 
 
 def test_data_uri_base64_is_not_flagged(tmp_path):

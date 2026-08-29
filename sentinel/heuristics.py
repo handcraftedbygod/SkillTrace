@@ -69,7 +69,10 @@ JS_EVAL_DECODE_RE = re.compile(
     re.DOTALL,
 )
 
-TEXT_EXTENSIONS = {".py", ".js", ".ts", ".sh", ".rb", ".pl", ".txt", ".md", ".json", ".yaml", ".yml"}
+TEXT_EXTENSIONS = {
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".ps1", ".psm1",
+    ".rb", ".pl", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".env",
+}
 
 
 def _is_scannable_text_file(path: Path) -> bool:
@@ -243,7 +246,7 @@ def scan_file_for_eval_exec_decode(path: Path) -> list[Finding]:
 
     if path.suffix == ".py":
         return _scan_python_eval_exec_decode(path, source)
-    if path.suffix in {".js", ".ts"}:
+    if path.suffix in {".js", ".mjs", ".cjs", ".ts"}:
         return _scan_js_eval_decode(path, source)
     return []
 
