@@ -13,7 +13,6 @@ from typing import Callable
 from sentinel.findings import Finding, Severity
 from sentinel.known_malicious_packages import KNOWN_MALICIOUS_PACKAGES, KnownMaliciousPackage
 from sentinel.skillmd import (
-    KNOWN_SECRET_DOTFILES,
     SkillMdNotFoundError,
     SkillMdParseError,
     SkillMetadata,
@@ -21,6 +20,7 @@ from sentinel.skillmd import (
     discover_bundled_files,
     find_skill_md_file,
     has_shebang,
+    is_known_secret_dotfile,
     normalize_allowed_tools,
     normalize_paths,
     parse_skill_md,
@@ -73,7 +73,7 @@ TEXT_EXTENSIONS = {".py", ".js", ".ts", ".sh", ".rb", ".pl", ".txt", ".md", ".js
 
 
 def _is_scannable_text_file(path: Path) -> bool:
-    return path.suffix in TEXT_EXTENSIONS or path.name.lower() in KNOWN_SECRET_DOTFILES
+    return path.suffix in TEXT_EXTENSIONS or is_known_secret_dotfile(path.name)
 
 
 # git ships these ~13 sample hooks, byte-identical, in every `git init`/`git clone`.
