@@ -18,8 +18,9 @@ import json
 import re
 from pathlib import Path
 
+from sentinel import __version__
 from sentinel.findings import Finding, Severity
-from sentinel.report import CATEGORY_METADATA, FINDING_CATEGORY_LABELS, Report, _package_version
+from sentinel.report import CATEGORY_METADATA, FINDING_CATEGORY_LABELS, Report
 
 PROJECT_URL = "https://github.com/handcraftedbygod/SkillTrace"
 
@@ -161,7 +162,7 @@ def build_sarif(reports: list[Report]) -> dict:
                     "driver": {
                         "name": "SkillTrace",
                         "informationUri": PROJECT_URL,
-                        "version": _package_version(),
+                        "version": __version__,
                         "rules": list(rules.values()),
                     }
                 },
