@@ -523,6 +523,13 @@ def _run_one_candidate(
         "--name",
         container_name,
         "--cap-add=SYS_PTRACE",
+        # entrypoint.sh starts as root and only ever drops privileges (su to
+        # mitmproxy/sandbox, strace -u sandbox); it never needs to raise them.
+        # no-new-privileges makes that one-way: once the skill is running as the
+        # unprivileged `sandbox` user (see docker/Dockerfile), no setuid-root
+        # binary in the image can hand it back root. Reinforces the unprivileged
+        # execution the entrypoint already sets up.
+        "--security-opt=no-new-privileges",
         f"--memory={memory}",
         f"--pids-limit={pids_limit}",
         f"--cpus={cpus}",
