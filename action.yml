@@ -29,10 +29,6 @@ inputs:
     description: "Additional raw arguments appended to `skilltrace scan`."
     required: false
     default: ""
-  ref:
-    description: "Git ref of SkillTrace to install (branch, tag, or commit)."
-    required: false
-    default: "main"
 
 runs:
   using: "composite"
@@ -43,11 +39,14 @@ runs:
 
     - name: Install SkillTrace
       shell: bash
-      # inputs.ref is validated as a git ref by `pip install ...@<ref>` itself;
-      # kept out of an inline expression for the same injection reason as below.
+      # Install from the action's own checked-out tree, so the SkillTrace
+      # version always matches the ref this action was pinned to
+      # (uses: handcraftedbygod/SkillTrace@v1 / @<sha> / @main) instead of
+      # silently pulling main regardless. action_path is quoted via env for
+      # the same injection reason as the Scan step below.
       env:
-        SKILLTRACE_REF: ${{ inputs.ref }}
-      run: pip install "git+https://github.com/handcraftedbygod/SkillTrace.git@${SKILLTRACE_REF}"
+        ACTION_PATH: ${{ github.action_path }}
+      run: pip install "$ACTION_PATH"
 
     - name: Scan
       id: scan
@@ -63,9 +62,9 @@ runs:
         INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
       run: |
         args=( "$INPUT_PATH" --sarif -o skilltrace.sarif )
-        [ -n "$INPUT_FAIL_THRESHOLD" ] && args+=( --fail-threshold "$INPUT_FAIL_THRESHOLD" )
-        [ "$INPUT_STATIC" = "true" ] && args+=( --static )
-        [ "$INPUT_SEMANTIC_REVIEW" = "true" ] && args+=( --semantic-review )
+        if [ -n "$INPUT_FAIL_THRESHOLD" ]; then args+=( --fail-threshold "$INPUT_FAIL_THRESHOLD" ); fi
+        if [ "$INPUT_STATIC" = "true" ]; then args+=( --static ); fi
+        if [ "$INPUT_SEMANTIC_REVIEW" = "true" ]; then args+=( --semantic-review ); fi
         # shellcheck disable=SC2086
         skilltrace scan "${args[@]}" $INPUT_EXTRA_ARGS
 

@@ -23,7 +23,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install skilltrace
-        run: pip install git+https://github.com/handcraftedbygod/SkillTrace.git
+        run: pip install skilltrace   # pin a version for reproducibility: skilltrace==X.Y.Z
 
       - name: Scan
         run: |
