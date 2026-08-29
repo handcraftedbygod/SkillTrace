@@ -61,6 +61,21 @@ TEST_SCAFFOLDING_DIR_NAMES = {"test", "tests", "__tests__", "fixtures", "testdat
 # doesn't also open a way to hide an actual script behind one of these names.
 KNOWN_SECRET_DOTFILES = {".env", ".npmrc", ".pypirc", ".netrc"}
 
+# Per-environment dotenv variants (.env.local, .env.production,
+# .env.development.local, ...) are the same credential surface as a bare .env —
+# dotenv-flow, Next.js, Vite and CRA all document them as the files that hold
+# real per-environment secrets — so a hardcoded key in one was equally invisible
+# to the scanner before. The template variants are the deliberate exception:
+# they hold placeholders by definition and exist only to be copied.
+_DOTENV_TEMPLATE_SUFFIXES = {"example", "sample", "template", "dist", "defaults"}
+
+
+def is_known_secret_dotfile(name: str) -> bool:
+    lowered = name.lower()
+    if lowered in KNOWN_SECRET_DOTFILES:
+        return True
+    return lowered.startswith(".env.") and lowered.rsplit(".", 1)[-1] not in _DOTENV_TEMPLATE_SUFFIXES
+
 
 def has_shebang(path: Path) -> bool:
     try:
@@ -299,9 +314,10 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
     Dot-prefixed paths are deliberately excluded here — that's the skill's normal,
     visible inventory. Hidden paths are a separate signal handled by
     heuristics.scan_for_hidden_executable_content(). Exception: a leaf file whose
-    exact name is a known credential-dotfile convention (KNOWN_SECRET_DOTFILES) is
-    treated as bundled — but only when it's neither executable nor shebang'd, so a
-    script disguised behind one of these names still falls through to the
+    name is a known credential-dotfile convention (is_known_secret_dotfile: the
+    KNOWN_SECRET_DOTFILES names plus per-environment .env.* variants) is treated
+    as bundled — but only when it's neither executable nor shebang'd, so a script
+    disguised behind one of these names still falls through to the
     hidden-executable check untouched.
     """
     results: list[BundledFile] = []
@@ -330,7 +346,7 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
             continue
         is_executable = bool(path.stat().st_mode & 0o111)
         if path.name.startswith(".") and (
-            path.name.lower() not in KNOWN_SECRET_DOTFILES or is_executable or has_shebang(path)
+            not is_known_secret_dotfile(path.name) or is_executable or has_shebang(path)
         ):
             continue
         is_script = path.suffix in SCRIPT_EXTENSIONS or is_executable

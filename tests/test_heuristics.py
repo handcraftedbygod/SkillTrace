@@ -1094,3 +1094,14 @@ def test_run_heuristics_treats_a_shebanged_dotenv_as_hidden_executable_not_a_sec
     categories = {f.category for f in findings}
     assert "hardcoded_secret" not in categories
     assert "hidden_executable" in categories
+
+
+def test_run_heuristics_catches_secret_in_per_environment_dotenv_file(tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\nname: probe\n---\nbody\n", encoding="utf-8")
+    token = "AKIA" + "QR7TUVWXY9AB3CDE"
+    (tmp_path / ".env.production").write_text(f"AWS_ACCESS_KEY_ID={token}\n", encoding="utf-8")
+
+    findings = run_heuristics(tmp_path)
+    secrets = [f for f in findings if f.category == "hardcoded_secret"]
+    assert len(secrets) == 1
+    assert ".env.production" in secrets[0].source

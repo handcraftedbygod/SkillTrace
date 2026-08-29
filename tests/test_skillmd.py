@@ -300,6 +300,26 @@ def test_secret_dotfile_in_an_ordinary_subdirectory_is_bundled(tmp_path):
     assert bundled == {"config/.env"}
 
 
+def test_per_environment_dotenv_variants_are_bundled(tmp_path):
+    # .env.local / .env.production / .env.development.local hold real secrets the
+    # same way a bare .env does (dotenv-flow, Next.js, Vite) - they must reach the
+    # secret scan, not vanish into the blanket dotfile exclusion.
+    for name in (".env.local", ".env.production", ".env.development.local"):
+        (tmp_path / name).write_text("KEY=value\n", encoding="utf-8")
+
+    bundled = {bf.relative_path for bf in discover_bundled_files(tmp_path)}
+    assert bundled == {".env.local", ".env.production", ".env.development.local"}
+
+
+def test_dotenv_template_variants_are_still_excluded(tmp_path):
+    # .env.example / .env.sample / .env.template are copy-me placeholders, not a
+    # credential surface - they stay out, same as any unlisted dotfile.
+    for name in (".env.example", ".env.sample", ".env.template"):
+        (tmp_path / name).write_text("KEY=your-value-here\n", encoding="utf-8")
+
+    assert discover_bundled_files(tmp_path) == []
+
+
 def test_symlink_escaping_the_skill_dir_is_not_bundled(tmp_path):
     outside = tmp_path.parent / "host-secret.txt"
     outside.write_text("aws_secret_access_key = REALKEY\n", encoding="utf-8")
