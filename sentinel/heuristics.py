@@ -10,6 +10,14 @@ import re
 from pathlib import Path
 from typing import Callable
 
+try:  # tomllib is stdlib on 3.11+; tomli is the pinned backport for 3.10
+    import tomllib as _toml
+except ModuleNotFoundError:  # pragma: no cover - depends on the interpreter version
+    try:
+        import tomli as _toml
+    except ModuleNotFoundError:
+        _toml = None
+
 from sentinel.findings import Finding, Severity
 from sentinel.known_malicious_packages import KNOWN_MALICIOUS_PACKAGES, KnownMaliciousPackage
 from sentinel.skillmd import (
@@ -708,13 +716,92 @@ def _parse_package_json(text: str) -> list[tuple[str, str | None]]:
     return entries
 
 
+_PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*)$")
+
+
+def _split_pep508_requirement(req: str) -> tuple[str, str | None]:
+    """Name + exact pinned version (or None) from a PEP 508 requirement string
+    like `requests[security]>=2,<3; python_version<'3.11'`. Same conservative
+    rule as _extract_exact_version: only a lone `==X.Y.Z` counts as a pin."""
+    match = _PEP508_NAME_RE.match(req.split(";", 1)[0])
+    if not match:
+        return "", None
+    name, rest = match.group(1), match.group(2).strip()
+    if rest.startswith("==") and "," not in rest and "*" not in rest:
+        return name, rest[2:].strip() or None
+    return name, None
+
+
+def _poetry_exact_version(spec: object) -> str | None:
+    # A Poetry dependency value is a version string ("^2.0", "2.31.0") or a
+    # table ({version = "..."} / {git = "..."} / {path = "..."}). Only a bare
+    # exact semver is a pin — same rule as _parse_package_json.
+    if isinstance(spec, dict):
+        spec = spec.get("version")
+    if not isinstance(spec, str):
+        return None
+    return spec.strip() if _EXACT_NPM_PIN_RE.match(spec.strip()) else None
+
+
+def _parse_pyproject_toml(text: str) -> list[tuple[str, str | None]]:
+    """PEP 621 `[project]` dependencies + optional-dependencies, and Poetry's
+    `[tool.poetry.dependencies]` + group tables. Silently empty when no TOML
+    parser is available (3.10 without the tomli backport installed)."""
+    if _toml is None:
+        return []
+    try:
+        data = _toml.loads(text)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    entries: list[tuple[str, str | None]] = []
+
+    project = data.get("project")
+    if isinstance(project, dict):
+        reqs: list[str] = []
+        if isinstance(project.get("dependencies"), list):
+            reqs += [r for r in project["dependencies"] if isinstance(r, str)]
+        optional = project.get("optional-dependencies")
+        if isinstance(optional, dict):
+            for group in optional.values():
+                if isinstance(group, list):
+                    reqs += [r for r in group if isinstance(r, str)]
+        for req in reqs:
+            name, version = _split_pep508_requirement(req)
+            if name:
+                entries.append((name, version))
+
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    if isinstance(poetry, dict):
+        tables = []
+        if isinstance(poetry.get("dependencies"), dict):
+            tables.append(poetry["dependencies"])
+        groups = poetry.get("group")
+        if isinstance(groups, dict):
+            tables += [
+                g["dependencies"]
+                for g in groups.values()
+                if isinstance(g, dict) and isinstance(g.get("dependencies"), dict)
+            ]
+        for table in tables:
+            for name, spec in table.items():
+                if name.lower() == "python":  # the interpreter constraint, not a package
+                    continue
+                entries.append((name, _poetry_exact_version(spec)))
+
+    return entries
+
+
 def scan_file_for_dependency_typosquats(path: Path) -> list[Finding]:
     """Flag typosquat-shaped names, and known-malicious packages
     (KNOWN_MALICIOUS_PACKAGES), in a bundled dependency manifest
-    (requirements.txt/package.json), or in an install command inside any
-    other bundled script/prose file. A manifest's exact pinned version is
-    checked against known-malicious entries too - a plain typosquat can't
-    tell a real compromise apart from a coincidental name match, but an
+    (requirements.txt/package.json/pyproject.toml), or in an install command
+    inside any other bundled script/prose file. A manifest's exact pinned
+    version is checked against known-malicious entries too - a plain typosquat
+    can't tell a real compromise apart from a coincidental name match, but an
     exact version pin can."""
     if not _is_scannable_text_file(path):
         return []
@@ -728,6 +815,8 @@ def scan_file_for_dependency_typosquats(path: Path) -> list[Finding]:
         entries, popular, ecosystem = _parse_requirements_txt(text), POPULAR_PYPI_PACKAGES, "PyPI"
     elif lowered_name == "package.json":
         entries, popular, ecosystem = _parse_package_json(text), POPULAR_NPM_PACKAGES, "npm"
+    elif lowered_name == "pyproject.toml":
+        entries, popular, ecosystem = _parse_pyproject_toml(text), POPULAR_PYPI_PACKAGES, "PyPI"
     else:
         return scan_text_for_dependency_typosquats(text, str(path))
 
