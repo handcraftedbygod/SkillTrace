@@ -13,7 +13,6 @@ html.escape().
 
 from __future__ import annotations
 
-import importlib.metadata
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
+from sentinel import __version__
 from sentinel.findings import Severity
 from sentinel.report import DIAGNOSTIC_CATEGORIES, Report, ReportComparison, collection_risk, risk_guidance
 
@@ -56,13 +56,6 @@ _WORDMARK_ART = "\n".join(
 """.strip("\n").splitlines()
 )
 _WORDMARK_WIDTH = max(len(line) for line in _WORDMARK_ART.splitlines())
-
-
-def _package_version() -> str:
-    try:
-        return importlib.metadata.version("skilltrace")
-    except importlib.metadata.PackageNotFoundError:
-        return "dev"
 
 
 _QUICKSTART = [
@@ -102,7 +95,7 @@ def maybe_print_banner(console: Console) -> None:
         return
     try:
         console.print(_WORDMARK_ART, style="bold cyan")
-        version_line = f"v{_package_version()} — behavioral scanner for agent skills (Claude, Cursor, Codex)"
+        version_line = f"v{__version__} — behavioral scanner for agent skills (Claude, Cursor, Codex)"
         capability_line = "Static heuristics · Dynamic sandbox tracing · Semantic review (opt-in)"
         console.print(version_line.center(_WORDMARK_WIDTH), style="white")
         console.print(capability_line.center(_WORDMARK_WIDTH), style="cyan")
@@ -114,7 +107,7 @@ def maybe_print_banner(console: Console) -> None:
         # can fail outright on some non-VT consoles regardless of content.
         # Plain builtin print() sidesteps that code path entirely. A purely
         # decorative banner must never crash the CLI over it.
-        print(f"SKILLTRACE v{_package_version()}")
+        print(f"SKILLTRACE v{__version__}")
 
 
 def print_welcome(console: Console) -> None:

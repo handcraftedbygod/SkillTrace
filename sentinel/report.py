@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import base64
 import html
-import importlib.metadata
 import json
 import posixpath
 import re
@@ -15,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sentinel import __version__
 from sentinel.findings import Confidence, Finding, Severity
 from sentinel.sandbox import (
     DnsQuery,
@@ -854,18 +854,6 @@ SEVERITY_COLOR = {
 PROJECT_URL = "https://github.com/handcraftedbygod/SkillTrace"
 
 
-def _package_version() -> str:
-    # Not sentinel.__version__: that's a hand-maintained string in
-    # __init__.py that's drifted out of sync with pyproject.toml before
-    # (see sentinel.console's own _package_version, which this mirrors
-    # rather than imports — importing from console would be circular,
-    # since console.py already imports from this module).
-    try:
-        return importlib.metadata.version("skilltrace")
-    except importlib.metadata.PackageNotFoundError:
-        return "dev"
-
-
 # Hardcoded dark, not `color-scheme: light dark` deferring to the OS/browser
 # — a report opened on an otherwise light-themed machine rendered fully
 # white, clashing with every other SkillTrace surface (terminal, demo/README
@@ -992,7 +980,7 @@ def _masthead_html(reports: list[Report]) -> str:
     return (
         '<p class="masthead">'
         f'<a href="{PROJECT_URL}">\U0001f6e1️ SkillTrace</a> '
-        f"v{html.escape(_package_version())} &middot; generated {generated}"
+        f"v{html.escape(__version__)} &middot; generated {generated}"
         "</p>"
     )
 
