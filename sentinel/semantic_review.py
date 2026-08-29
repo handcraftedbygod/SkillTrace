@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import time
 import urllib.error
 import urllib.request
 
@@ -31,6 +33,14 @@ ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_API_VERSION = "2023-06-01"
 DEFAULT_MODEL = "claude-sonnet-5"
 DEFAULT_TIMEOUT_S = 60
+# 1024 truncated real reviews of long SKILL.md files mid-tool-call — the findings
+# past the cut were silently dropped. Overridable via SENTINEL_SEMANTIC_MAX_TOKENS.
+DEFAULT_MAX_TOKENS = 8192
+
+# Retry rate-limit / transient-server responses: without this, one 429 partway
+# through a collection scan silently skips semantic review for every skill after it.
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504, 529})
+_MAX_RETRIES = 2
 
 SEVERITY_BY_NAME = {s.value: s for s in Severity}
 
@@ -127,11 +137,11 @@ class SemanticReviewUnavailableError(SemanticReviewError):
 
 
 def _build_request(
-    name: str, description: str, when_to_use: str, body: str, model: str, api_key: str
+    name: str, description: str, when_to_use: str, body: str, model: str, api_key: str, max_tokens: int
 ) -> urllib.request.Request:
     payload = {
         "model": model,
-        "max_tokens": 1024,
+        "max_tokens": max_tokens,
         "system": SYSTEM_PROMPT,
         "messages": [
             {
@@ -162,9 +172,15 @@ def _build_request(
 def _findings_from_response(response: dict, source: str) -> list[Finding]:
     for block in response.get("content", []):
         if block.get("type") == "tool_use" and block.get("name") == "report_semantic_findings":
-            raw_findings = block.get("input", {}).get("findings", [])
+            # A truncated tool call can leave `input` as null or a partial
+            # non-dict — tolerate it rather than raising an AttributeError past
+            # the SemanticReviewError contract.
+            raw_input = block.get("input")
+            raw_findings = raw_input.get("findings", []) if isinstance(raw_input, dict) else []
             findings = []
-            for rf in raw_findings:
+            for rf in raw_findings if isinstance(raw_findings, list) else []:
+                if not isinstance(rf, dict):
+                    continue
                 severity = SEVERITY_BY_NAME.get(rf.get("severity", "").lower())
                 if severity is None:
                     continue
@@ -185,6 +201,46 @@ def _findings_from_response(response: dict, source: str) -> list[Finding]:
     )
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def _sleep_before_retry(attempt: int, retry_after: str | None) -> None:
+    if retry_after:
+        try:
+            time.sleep(min(float(retry_after), 20.0))
+            return
+        except ValueError:  # a date-formatted Retry-After — fall back to backoff
+            pass
+    time.sleep(min(2.0**attempt, 8.0) + random.uniform(0, 0.5))
+
+
+def _request_review(request: urllib.request.Request, timeout_s: int) -> dict:
+    """POST with bounded exponential-backoff retries on rate-limit / transient
+    server errors. Any non-retryable failure (auth, bad request, a date-less
+    network error after the last attempt) is wrapped as SemanticReviewError."""
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            if exc.code not in _RETRYABLE_STATUS or attempt == _MAX_RETRIES:
+                raise SemanticReviewError(f"Anthropic API returned HTTP {exc.code}: {body}") from exc
+            _sleep_before_retry(attempt, exc.headers.get("retry-after"))
+        except urllib.error.URLError as exc:
+            if attempt == _MAX_RETRIES:
+                raise SemanticReviewError(f"Failed to reach the Anthropic API: {exc.reason}") from exc
+            _sleep_before_retry(attempt, None)
+        except json.JSONDecodeError as exc:
+            raise SemanticReviewError(f"Anthropic API returned unparseable JSON: {exc}") from exc
+    raise SemanticReviewError("Anthropic API request failed after retries")  # unreachable
+
+
 def review_skill_instructions(
     name: str | None,
     description: str | None,
@@ -194,6 +250,7 @@ def review_skill_instructions(
     api_key: str | None = None,
     model: str | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
+    max_tokens: int | None = None,
 ) -> list[Finding]:
     """Send a skill's own instructions to Claude for adversarial review. Raises
     SemanticReviewError (never a bare exception) on any failure — callers should
@@ -202,17 +259,34 @@ def review_skill_instructions(
     if not api_key:
         raise SemanticReviewUnavailableError()
     model = model or os.environ.get("SENTINEL_SEMANTIC_MODEL", DEFAULT_MODEL)
+    if max_tokens is None:
+        max_tokens = _env_int("SENTINEL_SEMANTIC_MAX_TOKENS", DEFAULT_MAX_TOKENS)
 
-    request = _build_request(name or "", description or "", when_to_use or "", body, model, api_key)
+    request = _build_request(name or "", description or "", when_to_use or "", body, model, api_key, max_tokens)
+    response = _request_review(request, timeout_s)
+
+    # A forced tool call that ran out of output tokens leaves a truncated (often
+    # empty) `input` — the findings past the cut are simply gone. Surface that
+    # rather than letting a clipped review read as "ran, nothing found".
+    truncated = response.get("stop_reason") == "max_tokens"
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as resp:
-            response = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise SemanticReviewError(f"Anthropic API returned HTTP {exc.code}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise SemanticReviewError(f"Failed to reach the Anthropic API: {exc.reason}") from exc
-    except json.JSONDecodeError as exc:
-        raise SemanticReviewError(f"Anthropic API returned unparseable JSON: {exc}") from exc
-
-    return _findings_from_response(response, source)
+        findings = _findings_from_response(response, source)
+    except SemanticReviewError:
+        if truncated:
+            raise SemanticReviewError(
+                "The semantic review was cut off at the model's output token limit before "
+                "producing any findings — raise SENTINEL_SEMANTIC_MAX_TOKENS and re-run."
+            )
+        raise
+    if truncated:
+        findings.append(
+            Finding(
+                category="semantic_review",
+                severity=Severity.MEDIUM,
+                summary="[review_incomplete] The semantic review hit the model's output token "
+                "limit before finishing — the findings above may be partial; raise "
+                "SENTINEL_SEMANTIC_MAX_TOKENS and re-run for a complete review",
+                source=source,
+            )
+        )
+    return findings

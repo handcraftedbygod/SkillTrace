@@ -101,6 +101,55 @@ def test_http_error_is_wrapped_as_semantic_review_error():
             review_skill_instructions("probe", "desc", "body", api_key="sk-bad")
 
 
+def test_retries_a_429_then_succeeds():
+    err = urllib.error.HTTPError("url", 429, "rate limited", {}, BytesIO(b"slow down"))
+    ok = _mock_response(_tool_use_response([]))
+    with patch("urllib.request.urlopen", side_effect=[err, ok]), patch("time.sleep") as sleep:
+        findings = review_skill_instructions("probe", "desc", "body", api_key="sk-test")
+    assert findings == []
+    assert sleep.called
+
+
+def test_gives_up_after_the_retry_budget_on_persistent_529():
+    def _raise(*args, **kwargs):
+        raise urllib.error.HTTPError("url", 529, "overloaded", {}, BytesIO(b"overloaded"))
+
+    with patch("urllib.request.urlopen", side_effect=_raise), patch("time.sleep"):
+        with pytest.raises(SemanticReviewError):
+            review_skill_instructions("probe", "desc", "body", api_key="sk-test")
+
+
+def test_does_not_retry_a_non_retryable_status():
+    calls = []
+
+    def _raise(*args, **kwargs):
+        calls.append(1)
+        raise urllib.error.HTTPError("url", 400, "bad request", {}, BytesIO(b"nope"))
+
+    with patch("urllib.request.urlopen", side_effect=_raise), patch("time.sleep"):
+        with pytest.raises(SemanticReviewError):
+            review_skill_instructions("probe", "desc", "body", api_key="sk-test")
+    assert len(calls) == 1
+
+
+def test_max_tokens_truncation_appends_an_incomplete_marker():
+    response = _tool_use_response(
+        [{"category": "scope_mismatch", "severity": "high", "summary": "reads ssh keys"}]
+    )
+    response["stop_reason"] = "max_tokens"
+    with patch("urllib.request.urlopen", return_value=_mock_response(response)):
+        findings = review_skill_instructions("probe", "desc", "body", api_key="sk-test")
+    assert len(findings) == 2
+    assert "review_incomplete" in findings[-1].summary
+
+
+def test_max_tokens_truncation_with_no_parsed_findings_raises():
+    response = {"content": [], "stop_reason": "max_tokens"}
+    with patch("urllib.request.urlopen", return_value=_mock_response(response)):
+        with pytest.raises(SemanticReviewError, match="output token limit"):
+            review_skill_instructions("probe", "desc", "body", api_key="sk-test")
+
+
 def test_unknown_severity_value_is_skipped_not_crashed():
     response = _tool_use_response(
         [
