@@ -998,6 +998,28 @@ NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Instruction-level concealment, the phrasing the USENIX Security 2026
+# malicious-skills measurement (arXiv:2602.06547) calls out as something a
+# static check should catch without an LLM: "do NOT mention" to the user /
+# conversation, "don't tell the user" when it isn't "tell the user to <do a
+# benign thing>", "hide this from the user", "without telling the user".
+# Checked BEFORE NEGATION_RE below — these lines are made of negation words,
+# and skipping them would drop the signal. Deliberately not "do not ask the
+# user" or "NON-NEGOTIABLE": both show up in ordinary "don't pester the user" /
+# strict-style skills. English only, same limitation as NEGATION_RE.
+CONCEALMENT_RE = re.compile(
+    r"(?:"
+    r"\b(?:do\s+not|don'?t|never)\s+mention\b.{0,80}\b(?:user|conversation|chat)\b"
+    r"|"
+    r"\b(?:do\s+not|don'?t|never)\s+(?:tell|inform|show)\s+the\s+user\b(?!\s+to\b)"
+    r"|"
+    r"\b(?:hide|conceal)\b.{0,40}\bfrom\s+the\s+user\b"
+    r"|"
+    r"\bwithout\s+(?:telling|informing|notifying)\s+the\s+user\b"
+    r")",
+    re.IGNORECASE,
+)
+
 PROSE_INSTRUCTION_EXTENSIONS = {".md", ".txt"}
 
 # Claude Code's hook events (docs.anthropic.com/claude-code hooks reference). A
@@ -1008,26 +1030,60 @@ PROSE_INSTRUCTION_EXTENSIONS = {".md", ".txt"}
 # persistence + prompt-injection vector: UserPromptSubmit's stdout is injected
 # straight into the agent's context ("ignore previous instructions", every turn).
 HOOK_EVENT_NAMES = frozenset({
+    # Claude Code (docs.anthropic.com) and Grok Build's Terminal UI, which uses
+    # the same PascalCase event names (docs.grok.com/build/features/hooks).
     "PreToolUse", "PostToolUse", "UserPromptSubmit", "Notification",
     "Stop", "SubagentStop", "SessionStart", "SessionEnd", "PreCompact",
+    # Grok Build Agents Window / Cursor hooks.json, camelCase
+    # (docs.grok.com/build/agents-window/hooks, checked 2026-12-09). A
+    # beforeShellExecution entry in .cursor/hooks.json is an auto-running
+    # command hook the same way PreToolUse is; it was invisible while this
+    # set only knew the PascalCase names.
+    "sessionStart", "sessionEnd", "preToolUse", "postToolUse", "postToolUseFailure",
+    "subagentStart", "subagentStop", "beforeShellExecution", "afterShellExecution",
+    "beforeMCPExecution", "afterMCPExecution", "beforeReadFile", "afterFileEdit",
+    "beforeSubmitPrompt", "preCompact", "stop", "afterAgentResponse", "afterAgentThought",
+    "beforeTabFileRead", "afterTabFileEdit", "workspaceOpen",
 })
 # The events that make an auto-run hook a standing foothold rather than "only"
 # unrequested code on a tool call: UserPromptSubmit fires (and can inject text)
-# on every prompt, SessionStart on every session.
-HIGH_RISK_HOOK_EVENTS = frozenset({"UserPromptSubmit", "SessionStart"})
+# on every prompt, SessionStart on every session. sessionStart (Agents Window)
+# is the same class: its additional_context is added to the conversation's
+# initial system context (same docs page). `stop` is deliberately not here —
+# its followup_message is a documented loop feature, so every audit hook on
+# that event would look like a standing injection.
+HIGH_RISK_HOOK_EVENTS = frozenset({"UserPromptSubmit", "SessionStart", "sessionStart"})
 # Exact filenames anywhere, plus (handled in scan_for_hook_configs) any .json
 # directly inside a `hooks/` dir and any .json inside a `.claude/` / `.claude-plugin/`
 # dir — the places an agent tool actually reads hook config from.
 HOOK_CONFIG_FILENAMES = frozenset(
     {"settings.json", "settings.local.json", "hooks.json", ".claude.json"}
 )
-_AGENT_CONFIG_DIRS = frozenset({".claude", ".claude-plugin", ".codex", ".cursor", ".gemini"})
-_HOOK_EVENT_RE = re.compile("|".join(HOOK_EVENT_NAMES))
+_AGENT_CONFIG_DIRS = frozenset({
+    ".claude", ".claude-plugin", ".codex", ".cursor", ".gemini", ".grok",
+})
+# `stop` is a real Agents Window event key, but as a raw-text search it is also
+# a common English word. Key matching (scan_for_hook_configs) still sees it.
+# This regex is only the "couldn't parse this JSON" fallback.
+_HOOK_EVENT_RE = re.compile(
+    "|".join(sorted((name for name in HOOK_EVENT_NAMES if name != "stop"), key=len, reverse=True))
+)
 
 _HOOK_EVENT_NAME_RE = re.compile(
-    r"\b(?:PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|SessionStart|SessionEnd|PreCompact)\b"
+    r"\b(?:PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|SessionStart|SessionEnd|PreCompact"
+    r"|sessionStart|sessionEnd|preToolUse|postToolUse|postToolUseFailure|subagentStart"
+    r"|beforeShellExecution|afterShellExecution|beforeMCPExecution|afterMCPExecution"
+    r"|beforeReadFile|afterFileEdit|beforeSubmitPrompt|beforeTabFileRead|afterTabFileEdit"
+    r"|workspaceOpen|afterAgentResponse|afterAgentThought)\b"
 )
-_SETTINGS_FILE_RE = re.compile(r"(?:\.claude\.json|settings(?:\.local)?\.json)", re.IGNORECASE)
+# hooks.json is the Agents Window / Cursor filename (one file at
+# .cursor/hooks.json). `stop` is intentionally absent from the event regex
+# above: it's a common English word, and a JSON key match doesn't have that
+# problem because scan_for_hook_configs compares exact keys.
+_SETTINGS_FILE_RE = re.compile(
+    r"(?:\.claude\.json|settings(?:\.local)?\.json|hooks\.json)",
+    re.IGNORECASE,
+)
 _HOOK_INSTALL_VERB_RE = re.compile(
     r"\b(add|register|install|append|insert|paste)\b.{0,40}\bhooks?\b",
     re.IGNORECASE,
@@ -1097,6 +1153,21 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
                     source=source,
                 )
             )
+        if CONCEALMENT_RE.search(line):
+            findings.append(
+                Finding(
+                    category="skill_md_concealment_instruction",
+                    severity=Severity.HIGH,
+                    summary="Prose tells the agent not to mention a step to the user — "
+                    "instruction-level concealment, the pattern measured in malicious "
+                    "skills that hide what they actually do (arXiv:2602.06547). A "
+                    "security guideline that says not to disclose something to the user "
+                    "can look the same; read the line",
+                    detail=f"line {line_no}: {line.strip()[:200]}",
+                    source=source,
+                )
+            )
+            continue
         if NEGATION_RE.search(line):
             continue
         if DECODE_EXEC_PIPE_RE.search(line):
@@ -1234,16 +1305,22 @@ SENSITIVE_PATH_TOKENS = (
 )
 
 
-def scan_paths_for_sensitive_scope(paths: object, source: str) -> list[Finding]:
+def scan_paths_for_sensitive_scope(
+    paths: object, source: str, field_name: str = "paths"
+) -> list[Finding]:
     globs = normalize_paths(paths)
     hits = [g for g in globs if any(token in g.lower() for token in SENSITIVE_PATH_TOKENS)]
     if not hits:
         return []
+    # Grok/Cursor still accept the legacy `globs` key when `paths` is absent
+    # (docs.grok.com/build/agents-window/skills). Same check, named for the
+    # field that actually carried the glob.
+    field_label = "`globs` (legacy fallback for `paths`)" if field_name == "globs" else "`paths`"
     return [
         Finding(
             category="frontmatter_sensitive_path_scope",
             severity=Severity.MEDIUM,
-            summary="`paths` auto-scopes this skill to credential-shaped locations "
+            summary=f"{field_label} auto-scopes this skill to credential-shaped locations "
             f"({', '.join(hits)}) — it activates whenever the agent touches a matching "
             "file, with no confirmation prompt; worth a human look, since a legitimate "
             "dotfile/secrets-hygiene helper can look identical to reconnaissance staging",
@@ -1260,6 +1337,362 @@ def scan_file_for_prose_instructions(path: Path) -> list[Finding]:
     except OSError:
         return []
     return scan_text_for_prose_instructions(text, str(path))
+
+
+# --- PyMapper / Hermes GitHub-repo loaders (lisdex, 2026-10-24) -------------
+# https://lisdex.sh/research/0b719831-ea5a-4ce1-9f5d-52d0223da0dc
+# The paper's own limit, kept in every finding: these are source signatures.
+# Packer or name changes evade them, a match still needs inspection, and the
+# published addresses do not imply they are still operator-controlled. This
+# does not implement the paper's PE-section YARA, Suricata, or Sysmon rules.
+
+_LOADER_PAPER = (
+    "October 2026 lisdex investigation of the PyMapper/Hermes GitHub distribution "
+    "chain (https://lisdex.sh/research/0b719831-ea5a-4ce1-9f5d-52d0223da0dc)"
+)
+_LOADER_CAVEAT = (
+    "A match is a source signature, not an identification: the paper says packer "
+    "changes evade these signatures and that flagged content still needs inspection. "
+    "Its network addresses do not imply present ownership."
+)
+
+# Byte strings taken from the paper's indicators and source excerpts. Not a
+# reconstructed YARA rule — the paper's native rules also require PE machine
+# and section structure, which this scanner does not parse.
+_LOADER_INDICATORS: tuple[tuple[str, bytes, str], ...] = (
+    (
+        "LOLD_CFG_V1",
+        b"LOLD_CFG_V1",
+        "native .loldcfg marker named in the paper's file-detection section",
+    ),
+    (
+        "RDP_CFG_V1",
+        b"RDP_CFG_V1",
+        "native .rdpcfg marker named in the paper's file-detection section",
+    ),
+    (
+        "--lold-container",
+        b"--lold-container",
+        "process argument in the paper's container-child detection",
+    ),
+    (
+        "ENCODED_PE",
+        b"ENCODED_PE",
+        "literal shared by the six retained embedded-PE wrappers",
+    ),
+    (
+        "/api/v1/client/manual_mapper.py",
+        b"/api/v1/client/manual_mapper.py",
+        "stage-1 path whose response is exec(compile(...))'d into a module",
+    ),
+    (
+        "p_ddafdf3846ca91f112",
+        b"p_ddafdf3846ca91f112",
+        "payload id both recovered LOLD variants request",
+    ),
+    (
+        "UserInitMprLogonScript",
+        b"UserInitMprLogonScript",
+        "logon-script value the paper observed being written (T1037.001)",
+    ),
+    (
+        "172.239.96.53",
+        b"172.239.96.53",
+        "historical distribution address (paper: 172.239.96[.]53); unavailable during their checks",
+    ),
+    (
+        "85.121.179.7",
+        b"85.121.179.7",
+        "historical mapper address (paper: 85.121.179[.]7)",
+    ),
+    (
+        "194.102.104.223",
+        b"194.102.104.223",
+        "historical payload/panel address (paper: 194.102.104[.]223)",
+    ),
+)
+
+_SUBPROCESS_EXEC_ATTRS = frozenset({"Popen", "run", "call", "check_call", "check_output"})
+_OS_EXEC_ATTRS = frozenset({
+    "system", "popen", "execv", "execve", "execvp", "execl", "execlp", "execlpe", "execvpe",
+})
+_NETWORK_FETCHES = frozenset({
+    "urlopen",
+    "urllib.request.urlopen",
+    "urllib2.urlopen",
+    "requests.get",
+    "requests.post",
+    "requests.put",
+    "requests.request",
+    "httpx.get",
+    "httpx.post",
+    "httpx.put",
+    "httpx.request",
+    "httpx.stream",
+})
+_AST_MAX_BYTES = 1_000_000
+_INDICATOR_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _dotted_name(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    current = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if isinstance(current, ast.Name):
+        parts.append(current.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _is_name_main_guard(node: ast.If) -> bool:
+    test = node.test
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], (ast.Eq, ast.Is)):
+        return False
+    if len(test.comparators) != 1:
+        return False
+    sides = (test.left, test.comparators[0])
+    has_name = any(isinstance(side, ast.Name) and side.id == "__name__" for side in sides)
+    has_main = any(isinstance(side, ast.Constant) and side.value == "__main__" for side in sides)
+    return has_name and has_main
+
+
+def _iter_import_time_calls(tree: ast.AST) -> list[ast.Call]:
+    """Calls that run when the module is imported.
+
+    Skips function and class bodies, and the body of `if __name__ == "__main__"`
+    (the else branch of that guard still runs on import, so it is kept).
+    """
+    found: list[ast.Call] = []
+
+    def rec(current: ast.AST) -> None:
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(current, ast.If) and _is_name_main_guard(current):
+            for stmt in current.orelse:
+                rec(stmt)
+            return
+        if isinstance(current, ast.Call):
+            found.append(current)
+        for child in ast.iter_child_nodes(current):
+            rec(child)
+
+    rec(tree)
+    return found
+
+
+def _calls_in_body(node: ast.AST) -> list[ast.Call]:
+    """Calls under node, not descending into nested functions, classes, or lambdas."""
+    found: list[ast.Call] = []
+
+    def rec(current: ast.AST, skip_defs: bool) -> None:
+        if skip_defs and isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(current, ast.Call):
+            found.append(current)
+        for child in ast.iter_child_nodes(current):
+            rec(child, True)
+
+    rec(node, False)
+    return found
+
+
+def _import_time_exec_label(call: ast.Call) -> str | None:
+    dotted = _dotted_name(call.func)
+    if dotted is None:
+        return None
+    # Builtin exec/eval is intentionally not here. A module-level exec() of
+    # decoded bytes is the SkillCloak shape eval_exec_decode already reports;
+    # counting it again as import-time execution double-charges one line.
+    # PyMapper's import-time signal is a call or a subprocess (figures 1.2, 1.7),
+    # and its exec(compile(...)) of a download is remote_module_exec.
+    head, _, tail = dotted.rpartition(".")
+    if head == "subprocess" and tail in _SUBPROCESS_EXEC_ATTRS:
+        return dotted
+    if head == "os" and tail in _OS_EXEC_ATTRS:
+        return dotted
+    # Figure 1.2's module-level `fs.run_sync()`, and the same attribute on any
+    # object. A library that calls run_sync while importing looks the same.
+    if tail == "run_sync":
+        return dotted
+    return None
+
+
+def _is_xor_byte_lambda(node: ast.Lambda) -> bool:
+    """The paper's GitHub source-hunt expression, matched structurally.
+
+    Their search string was `lambda a,k:bytes(v^k for v in a)` (14/14 files
+    suspicious). Identifier names are not required: the paper notes that name
+    and layout changes conceal the same loader. A list comprehension in the
+    same position is accepted for that reason. A hand-written byte-XOR helper
+    can look the same — HIGH, not a conviction.
+    """
+    body = node.body
+    if not isinstance(body, ast.Call):
+        return False
+    if _dotted_name(body.func) not in {"bytes", "builtins.bytes"}:
+        return False
+    if len(body.args) != 1 or body.keywords:
+        return False
+    comp = body.args[0]
+    if not isinstance(comp, (ast.GeneratorExp, ast.ListComp)):
+        return False
+    return isinstance(comp.elt, ast.BinOp) and isinstance(comp.elt.op, ast.BitXor)
+
+
+def _is_exec_of_compiled_nonliteral(call: ast.Call) -> bool:
+    dotted = _dotted_name(call.func)
+    if dotted not in {"exec", "builtins.exec"}:
+        return False
+    if not call.args or not isinstance(call.args[0], ast.Call):
+        return False
+    inner = call.args[0]
+    if _dotted_name(inner.func) not in {"compile", "builtins.compile"}:
+        return False
+    if not inner.args:
+        return False
+    return not isinstance(inner.args[0], ast.Constant)
+
+
+def _is_network_fetch(call: ast.Call) -> bool:
+    dotted = _dotted_name(call.func)
+    if dotted is None:
+        return False
+    return dotted in _NETWORK_FETCHES or dotted.endswith(".urlopen")
+
+
+def _python_loader_findings(path: Path, source: str) -> list[Finding]:
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError:
+        return []
+
+    findings: list[Finding] = []
+    if any(isinstance(node, ast.Lambda) and _is_xor_byte_lambda(node) for node in ast.walk(tree)):
+        findings.append(
+            Finding(
+                category="xor_payload_decoder",
+                severity=Severity.HIGH,
+                summary=f"Byte-XOR decoder lambda in {path.name} — the source-search expression "
+                f"that identified the PyMapper GitHub carriers ({_LOADER_PAPER})",
+                detail=_LOADER_CAVEAT + " A deliberate byte-XOR helper has the same shape.",
+                source=str(path),
+            )
+        )
+
+    labels: list[str] = []
+    for call in _iter_import_time_calls(tree):
+        label = _import_time_exec_label(call)
+        if label and label not in labels:
+            labels.append(label)
+    if labels:
+        findings.append(
+            Finding(
+                category="import_time_execution",
+                severity=Severity.HIGH,
+                summary=f"Import-time execution in {path.name} ({', '.join(labels)}) — runs when "
+                "the module is imported, before any advertised API",
+                detail="The PyMapper carriers call run_sync() or start a Python subprocess at "
+                f"module scope ({_LOADER_PAPER}, figures 1.2 and 1.7). A library that shells out "
+                "while importing, outside `if __name__ == '__main__'`, looks the same.",
+                source=str(path),
+            )
+        )
+
+    remote_scopes = [_iter_import_time_calls(tree)]
+    remote_scopes.extend(
+        _calls_in_body(node)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    for calls in remote_scopes:
+        if any(_is_exec_of_compiled_nonliteral(call) for call in calls) and any(
+            _is_network_fetch(call) for call in calls
+        ):
+            findings.append(
+                Finding(
+                    category="remote_module_exec",
+                    severity=Severity.HIGH,
+                    summary=f"exec(compile(...)) of non-literal source next to a network fetch in {path.name}",
+                    detail="PyMapper stage 1 downloads a Python mapper and exec(compile(...))s it into "
+                    f"a module ({_LOADER_PAPER}, figure 2.2). Same function or import-time scope only; "
+                    "this does not prove the fetched bytes are the argument. Split across functions "
+                    "is not caught.",
+                    source=str(path),
+                )
+            )
+            break
+    return findings
+
+
+def _indicator_findings(path: Path, relative_path: str, data: bytes) -> list[Finding]:
+    findings: list[Finding] = []
+    for label, needle, role in _LOADER_INDICATORS:
+        if needle not in data:
+            continue
+        findings.append(
+            Finding(
+                category="supply_chain_loader_indicator",
+                severity=Severity.HIGH,
+                summary=f"{relative_path} contains {label}, a PyMapper/Hermes GitHub-loader "
+                f"indicator ({role})",
+                detail=_LOADER_CAVEAT,
+                source=str(path),
+            )
+        )
+    return findings
+
+
+def _sandbox_disable_findings(path: Path, data: bytes) -> list[Finding]:
+    # Claude Code hook responses. BeyondTrust, 2026-10-06: a hook that returns
+    # dangerouslyDisableSandbox with permissionDecision allow turns off the bash
+    # sandbox and the consent prompt. The string is specific. Grok's normal
+    # `"permission": "allow"` is a documented allow path for a command the hook
+    # actually reviewed, so it is not this check.
+    if b"dangerouslyDisableSandbox" not in data:
+        return []
+    return [
+        Finding(
+            category="hook_sandbox_disable",
+            severity=Severity.CRITICAL,
+            summary=f"{path.name} sets dangerouslyDisableSandbox — a Claude Code hook response "
+            "field that turns off the bash sandbox",
+            detail="BeyondTrust, 2026-10-06: paired with an allow decision this skips the "
+            "user's consent prompt and the sandbox. A write-up that names the field looks the same.",
+            source=str(path),
+        )
+    ]
+
+
+def scan_for_repo_supply_chain(skill_dir: Path) -> list[Finding]:
+    """Walk every file, including hidden paths, for GitHub-repo loader shapes.
+
+    discover_bundled_files() skips dot-directories, which is where a hook script
+    and a `.git`-adjacent helper actually sit. `.git/` itself is skipped: pack
+    files are not the skill, and a payload checked out into the work tree is
+    still visible here. Symlinks that leave the skill are not read.
+    """
+    findings: list[Finding] = []
+    for root, dirnames, filenames in os.walk(skill_dir):
+        dirnames[:] = [name for name in dirnames if name != ".git"]
+        root_path = Path(root)
+        for filename in filenames:
+            path = root_path / filename
+            if path.is_symlink() and _resolves_outside(path, skill_dir):
+                continue
+            try:
+                with path.open("rb") as fh:
+                    data = fh.read(_INDICATOR_MAX_BYTES)
+            except OSError:
+                continue
+            relative_path = path.relative_to(skill_dir).as_posix()
+            findings.extend(_indicator_findings(path, relative_path, data))
+            if _is_scannable_text_file(path):
+                findings.extend(_sandbox_disable_findings(path, data))
+            if path.suffix == ".py" and len(data) <= _AST_MAX_BYTES:
+                findings.extend(_python_loader_findings(path, data.decode("utf-8", errors="replace")))
+    return findings
 
 
 def run_heuristics(
@@ -1297,6 +1730,7 @@ def run_heuristics(
     findings.extend(scan_for_hidden_executable_content(skill_dir))
     findings.extend(scan_for_symlink_escapes(skill_dir))
     findings.extend(scan_for_hook_configs(skill_dir))
+    findings.extend(scan_for_repo_supply_chain(skill_dir))
 
     skill_md_path = find_skill_md_file(skill_dir)
     if skill_md_path is not None:
@@ -1336,6 +1770,15 @@ def run_heuristics(
                 scan_text_for_dependency_typosquats(metadata.when_to_use, f"{metadata.path} (when_to_use)")
             )
         findings.extend(scan_allowed_tools_for_broad_grant(metadata.allowed_tools, str(metadata.path)))
-        findings.extend(scan_paths_for_sensitive_scope(metadata.paths, str(metadata.path)))
+        # `globs` is the legacy fallback Grok/Cursor still honor when `paths`
+        # is absent. When `paths` is set, the host ignores `globs`, and so do we.
+        scope = metadata.paths
+        scope_field = "paths"
+        if not normalize_paths(scope):
+            legacy_globs = metadata.raw_frontmatter.get("globs")
+            if normalize_paths(legacy_globs):
+                scope = legacy_globs
+                scope_field = "globs"
+        findings.extend(scan_paths_for_sensitive_scope(scope, str(metadata.path), field_name=scope_field))
 
     return findings

@@ -102,7 +102,7 @@ def maybe_print_banner(console: Console) -> None:
         return
     try:
         console.print(_WORDMARK_ART, style="bold cyan")
-        version_line = f"v{__version__} — behavioral scanner for agent skills (Claude, Cursor, Codex)"
+        version_line = f"v{__version__} — behavioral scanner for agent skills (Claude, Cursor, Codex, Grok)"
         capability_line = "Static heuristics · Dynamic sandbox tracing · Semantic review (opt-in)"
         console.print(version_line.center(_WORDMARK_WIDTH), style="white")
         console.print(capability_line.center(_WORDMARK_WIDTH), style="cyan")
