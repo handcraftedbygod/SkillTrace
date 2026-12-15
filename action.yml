@@ -1,5 +1,5 @@
 name: "SkillTrace scan"
-description: "Behaviorally scan agent skills (Claude, Cursor, Codex) for malicious behavior and upload the result to GitHub code scanning."
+description: "Behaviorally scan agent skills (Claude, Cursor, Codex, Grok) for malicious behavior and upload the result to GitHub code scanning."
 branding:
   icon: "shield"
   color: "purple"
