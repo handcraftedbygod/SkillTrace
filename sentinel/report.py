@@ -55,6 +55,12 @@ STATIC_FINDING_CATEGORIES = (
     "symlink_escape",
     "auto_run_hook",
     "skill_md_hook_install_instruction",
+    "skill_md_concealment_instruction",
+    "import_time_execution",
+    "xor_payload_decoder",
+    "remote_module_exec",
+    "supply_chain_loader_indicator",
+    "hook_sandbox_disable",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -63,7 +69,8 @@ STATIC_FINDING_CATEGORIES = (
 # that are scan-infrastructure diagnostics (sandbox_timeout, sandbox_no_trace_data,
 # sandbox_not_attempted, no_skill_md, tls_handshake_failed) or LLM judgment (semantic_review):
 # no real attacker TTP maps cleanly onto either, and a stretched mapping would be
-# less honest than none.
+# less honest than none. skill_md_concealment_instruction is the same kind of
+# instruction-level signal as semantic_review, so it has no enterprise technique either.
 CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "base64_blob": (Confidence.MEDIUM, "T1027"),
     "eval_exec_decode": (Confidence.HIGH, "T1140"),
@@ -78,6 +85,12 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "symlink_escape": (Confidence.HIGH, "T1083"),
     "auto_run_hook": (Confidence.HIGH, "T1546"),
     "skill_md_hook_install_instruction": (Confidence.MEDIUM, "T1546"),
+    "skill_md_concealment_instruction": (Confidence.MEDIUM, ""),
+    "import_time_execution": (Confidence.HIGH, "T1059.006"),
+    "xor_payload_decoder": (Confidence.HIGH, "T1140"),
+    "remote_module_exec": (Confidence.HIGH, "T1059.006"),
+    "supply_chain_loader_indicator": (Confidence.HIGH, "T1195.002"),
+    "hook_sandbox_disable": (Confidence.HIGH, "T1562.001"),
     "dependency_typosquat": (Confidence.MEDIUM, "T1195.001"),
     "known_malicious_package": (Confidence.HIGH, "T1195.001"),
     "sandbox_timeout": (Confidence.HIGH, ""),
@@ -113,6 +126,12 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "symlink_escape": "a symlink pointing outside the skill directory",
     "auto_run_hook": "a bundled settings.json/hooks.json that registers an auto-running hook",
     "skill_md_hook_install_instruction": "instructions to register an auto-running hook",
+    "skill_md_concealment_instruction": "instructions to hide a step from the user",
+    "import_time_execution": "code that runs on import, before the advertised API",
+    "xor_payload_decoder": "a byte-XOR decoder lambda used by GitHub repo loaders",
+    "remote_module_exec": "exec() of downloaded Python source",
+    "supply_chain_loader_indicator": "a published PyMapper/Hermes loader indicator",
+    "hook_sandbox_disable": "a hook response that disables the bash sandbox",
     "network_request": "unexpected outbound network requests",
     "network_connection": "unexpected outbound connection attempts",
     "dns_lookup": "a DNS lookup for an external host (sinkholed, never actually reached)",

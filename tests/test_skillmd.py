@@ -92,7 +92,7 @@ def test_skill_in_known_agent_tool_install_dir_is_found(tmp_path):
     # "skip all dot-dirs" rule made the whole repo invisible except one
     # skill sitting outside any dot-dir. .git/ and unknown hidden dirs must
     # still be excluded.
-    for tool_dir in (".claude", ".agents", ".gemini", ".cursor", ".codex", ".openclaw"):
+    for tool_dir in (".claude", ".agents", ".gemini", ".cursor", ".codex", ".openclaw", ".grok"):
         skill_dir = tmp_path / tool_dir / "skills" / "vercel"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("---\nname: vercel\n---\n", encoding="utf-8")
@@ -114,6 +114,7 @@ def test_skill_in_known_agent_tool_install_dir_is_found(tmp_path):
         ".cursor/skills/vercel",
         ".codex/skills/vercel",
         ".openclaw/skills/vercel",
+        ".grok/skills/vercel",
     }
 
 
@@ -177,8 +178,9 @@ def test_frontmatter_survives_a_utf8_bom(tmp_path):
 
 
 def test_paths_is_parsed_from_frontmatter(tmp_path):
-    # Cursor-specific field (cursor.com/docs/skills), absent on Claude/Codex
-    # skills — must round-trip through parse_skill_md like any other field.
+    # Cursor and Grok field (docs.grok.com/build/agents-window/skills), absent
+    # on Claude/Codex skills — must round-trip through parse_skill_md like any
+    # other field.
     skill_dir = tmp_path / "scoped"
     skill_dir.mkdir()
     (skill_dir / "SKILL.md").write_text(
