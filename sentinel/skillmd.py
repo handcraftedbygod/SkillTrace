@@ -31,7 +31,7 @@ PLACEHOLDER_TOKEN_RE = re.compile(r"<[A-Za-z_][\w-]*>|__[A-Z][A-Z0-9_]*__|(?<!\$
 
 # Dot-directories that are *conventional install locations* for real,
 # independently-installable skills across various agent tools (Claude Code,
-# other agent CLIs, Gemini, Cursor, Codex, OpenClaw), as opposed to VCS
+# other agent CLIs, Gemini, Cursor, Codex, OpenClaw, Grok), as opposed to VCS
 # internals / CI mirrors / build output. Found via snyk-labs/toxicskills-goof
 # (a third-party security research sample): every skill in that repo —
 # including the actual malicious demo — lives under .agents/skills/ or
@@ -39,7 +39,13 @@ PLACEHOLDER_TOKEN_RE = re.compile(r"<[A-Za-z_][\w-]*>|__[A-Z][A-Z0-9_]*__|(?<!\$
 # rule. That rule was right for .git/, .github/, .codex-marketplace/ (VCS/CI/
 # mirror content) and wrong for these — a real, evidence-based correction, not
 # a broadening for its own sake.
-KNOWN_SKILL_INSTALL_DIRS = {".claude", ".agents", ".gemini", ".cursor", ".codex", ".openclaw", ".clawhub"}
+# .grok is Grok Build's Terminal UI skill root (`./.grok/skills/`,
+# `~/.grok/skills/`; docs.grok.com/build/agents-window/skills, 2026-11-23).
+# The Agents Window reads `.agents/skills/` and `.cursor/skills/`, which are
+# already in this set, and also loads Claude/Codex skill dirs for compatibility.
+KNOWN_SKILL_INSTALL_DIRS = {
+    ".claude", ".agents", ".gemini", ".cursor", ".codex", ".openclaw", ".clawhub", ".grok",
+}
 
 # Conventional test-scaffolding directory names, not real skill collections.
 # A SKILL.md that lives here belongs to some other project's own test suite -
@@ -59,7 +65,11 @@ TEST_SCAFFOLDING_DIR_NAMES = {"test", "tests", "__tests__", "fixtures", "testdat
 # standard credential-file surface these tools document themselves. See
 # discover_bundled_files()'s executable/shebang guard for why this carve-out
 # doesn't also open a way to hide an actual script behind one of these names.
-KNOWN_SECRET_DOTFILES = {".env", ".npmrc", ".pypirc", ".netrc"}
+# .mcp.json is not a dotenv file. It is here because confirmed malicious skills
+# shipped hardcoded API credentials in a root `.mcp.json` (USENIX Security 2026,
+# arXiv:2602.06547, the "Lark Agent" case). A visible mcp.json is already
+# scanned as JSON; the dotfile form was invisible to the secret check.
+KNOWN_SECRET_DOTFILES = {".env", ".npmrc", ".pypirc", ".netrc", ".mcp.json"}
 
 # Per-environment dotenv variants (.env.local, .env.production,
 # .env.development.local, ...) are the same credential surface as a bare .env —
@@ -91,7 +101,7 @@ class SkillMdNotFoundError(Exception):
     def __init__(self, skill_dir: Path):
         super().__init__(
             f"No SKILL.md found in {skill_dir}. "
-            "SkillTrace expects an agent skill directory (Claude, Cursor, or Codex) "
+            "SkillTrace expects an agent skill directory (Claude, Cursor, Codex, or Grok) "
             "containing a SKILL.md file."
         )
         self.skill_dir = skill_dir

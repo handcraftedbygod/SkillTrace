@@ -213,7 +213,7 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     common = _common_flags_parser()
     parser = argparse.ArgumentParser(
         prog="skilltrace",
-        description="A behavioral scanner for agent skills (Claude, Cursor, Codex) — "
+        description="A behavioral scanner for agent skills (Claude, Cursor, Codex, Grok) — "
         "sandboxes a skill and reports what it actually does, instead of trusting its "
         "description.",
         parents=[common],
@@ -457,7 +457,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                             category="no_skill_md",
                             severity=Severity.MEDIUM,
                             summary=f"No SKILL.md found anywhere under {skill_dir} — this doesn't look "
-                            "like an agent skill (Claude, Cursor, or Codex). Static checks still ran "
+                            "like an agent skill (Claude, Cursor, Codex, or Grok). Static checks still ran "
                             "against the raw directory contents, but there's no declared usage example "
                             "or metadata to sandbox-run or evaluate against.",
                             source="cli",
