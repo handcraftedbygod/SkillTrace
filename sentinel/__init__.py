@@ -1,4 +1,4 @@
-"""SkillTrace — a behavioral scanner for agent skills (Claude, Cursor, Codex)."""
+"""SkillTrace — a behavioral scanner for agent skills (Claude, Cursor, Codex, Grok)."""
 
 from importlib.metadata import PackageNotFoundError, version
 
