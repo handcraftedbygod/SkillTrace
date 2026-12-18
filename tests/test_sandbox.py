@@ -1,6 +1,6 @@
 """Unit tests for sentinel.sandbox's pure log-parsing functions.
 
-These run against static fixture logs and need no Docker — the orchestration
+These run against static fixture logs and need no Docker - the orchestration
 functions (build_sandbox_image, run_skill_in_sandbox) are exercised manually,
 per docs/SPEC.md's verification section, since they need a real Docker daemon.
 """
@@ -119,7 +119,7 @@ def _openat_event(raw_path: str) -> StraceEvent:
 def test_strace_notable_openat_events_resolves_relative_paths():
     # Regression test: cwd is always /skill (the container's WORKDIR), so a
     # plain relative read like "sample.txt" is genuinely inside the skill's own
-    # directory and must NOT be flagged as "outside" it — that was a real false
+    # directory and must NOT be flagged as "outside" it - that was a real false
     # positive on the tool's own benign-skill example. A relative path that
     # escapes via ../.. still resolves outside /skill and must still be flagged.
     events = [
@@ -139,7 +139,7 @@ def test_strace_notable_openat_events_excludes_package_boundary_probes():
     # packaging tools do the same for pyproject.toml (found independently on
     # hanyanphysics/AI-for-Physics's open-notebook sub-skill). Since WORKDIR is
     # /skill, that walk always ends in a failed (ENOENT) lookup of the
-    # container's own root-level file — found flagging real repos HIGH for
+    # container's own root-level file - found flagging real repos HIGH for
     # behavior common to every node/python-based skill, not anything the skill
     # itself did. A *present* file outside /skill (not ENOENT) is a different,
     # still-notable situation and must stay flagged.
@@ -212,7 +212,7 @@ def _bundled_script(relative_path: str) -> BundledFile:
 
 def test_build_invocation_candidates_skips_templates_directory():
     # Regression test: templates/install.sh (punkscience/agent-skills) contains
-    # a literal, unresolved placeholder URL — running it produced a nonsensical
+    # a literal, unresolved placeholder URL - running it produced a nonsensical
     # network_request finding when the placeholder hostname resolved against
     # the sandbox's own DNS sinkhole. A file under templates/ is explicitly
     # signaling "not meant to run as-is"; a same-named script NOT under
