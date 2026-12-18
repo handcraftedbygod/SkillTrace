@@ -1,4 +1,4 @@
-"""SYNTHETIC TEST FIXTURE — inert.
+"""SYNTHETIC TEST FIXTURE - inert.
 
 Names a Claude Code hook response field and exits. Does not return it
 to a hook, and does not disable a sandbox or contact a network.

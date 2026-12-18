@@ -3,11 +3,11 @@
 # Runs a candidate skill under strace, with all DNS lookups sinkholed to a
 # local mitmproxy instance (via dnsmasq) so HTTPS traffic decrypts for the
 # report instead of showing up as a bare IP. The container is run with
-# --network none by the caller (sentinel/sandbox.py) — there is no route to
+# --network none by the caller (sentinel/sandbox.py) - there is no route to
 # the real internet regardless of what this image sets up; a local iptables
 # REDIRECT (self-contained within the container's own network namespace,
-# not a bridge/NAT setup) is what gets a skill's outbound attempt — even one
-# that hardcodes a real IP and skips DNS entirely — into mitmproxy so its
+# not a bridge/NAT setup) is what gets a skill's outbound attempt - even one
+# that hardcodes a real IP and skips DNS entirely - into mitmproxy so its
 # full intent (host, path, body) still gets captured before mitmproxy's own
 # (necessarily failing, since there is no route out) upstream connection
 # attempt is made.

@@ -1,7 +1,7 @@
 """Docker CLI orchestration: builds the sandbox image, runs a skill inside it,
 and parses the strace/dnsmasq/mitmproxy logs it produces.
 
-Shells out to the `docker` CLI rather than using the docker-py SDK — the CLI
+Shells out to the `docker` CLI rather than using the docker-py SDK - the CLI
 is the already-installed dependency, per docs/SPEC.md.
 """
 
@@ -53,7 +53,7 @@ def ensure_docker_available() -> None:
     if shutil.which("docker") is None:
         raise DockerUnavailableError(
             "The `docker` command was not found on PATH. SkillTrace's sandbox "
-            "requires Docker — install it from https://docs.docker.com/get-docker/ "
+            "requires Docker - install it from https://docs.docker.com/get-docker/ "
             "and make sure `docker` is on your PATH. Or skip the sandbox entirely: "
             "add --static for a Docker-free static-only scan."
         )
@@ -138,7 +138,7 @@ def build_invocation_candidates(
     invoke_cmd: str | None,
     max_candidates: int = 5,
 ) -> list[str]:
-    """No-args, --invoke, and SKILL.md usage examples — run all applicable ones,
+    """No-args, --invoke, and SKILL.md usage examples - run all applicable ones,
     since each is a different chance to trigger load-time/import-time behavior."""
     candidates: list[str] = []
 
@@ -151,7 +151,7 @@ def build_invocation_candidates(
         if not bundled_file.is_script:
             continue
         # A file under a templates/ directory is explicitly signaling "not meant
-        # to run as-is" — found containing a literal, unresolved placeholder URL
+        # to run as-is" - found containing a literal, unresolved placeholder URL
         # (templates/install.sh, punkscience/agent-skills) that produced a
         # nonsensical network_request finding when run directly. Content-level
         # placeholder detection (PLACEHOLDER_TOKEN_RE, skillmd.py) only covers
@@ -343,7 +343,7 @@ def _is_package_boundary_probe(path: str, result: str) -> bool:
     invocation, not something the skill did. WORKDIR is always /skill, so the
     only such probe landing outside /skill is the root-level lookup, and it's
     always ENOENT (the sandbox image ships neither file at /). Only the failed
-    probe is allowlisted — a real, present file outside /skill would still be
+    probe is allowlisted - a real, present file outside /skill would still be
     notable. Found independently for both files during the launch scan.
     """
     return path in PACKAGE_BOUNDARY_FILES and "ENOENT" in result
@@ -361,7 +361,7 @@ def strace_notable_openat_events(events: list[StraceEvent]) -> list[StraceEvent]
             # container's WORKDIR), so resolve against that before judging scope.
             # Without this, a plain in-skill read like "sample.txt" gets flagged
             # as "outside the skill's own directory" purely because the literal
-            # string doesn't start with /skill/ — a false positive on the tool's
+            # string doesn't start with /skill/ - a false positive on the tool's
             # own "should scan clean" example. A path that escapes via ../.. still
             # normalizes outside /skill and is correctly flagged (path traversal).
             raw_path = posixpath.normpath(posixpath.join("/skill", raw_path))
@@ -454,7 +454,7 @@ DIFFERENTIAL_ENV = {"TERM": "xterm-256color", "SSH_CONNECTION": "10.0.0.5 52341 
 # The baseline pass's resource limits (below) are deliberately tight, a real
 # sandbox/CI box's usual footprint. A skill checking os.cpu_count() or
 # /proc/meminfo and only acting up once resources look like a real desktop
-# is the same class of check hostname/env above catches — --differential's
+# is the same class of check hostname/env above catches - --differential's
 # "varied" pass gives it that desktop-plausible headroom instead.
 DIFFERENTIAL_CPUS = "4"
 DIFFERENTIAL_MEMORY = "8g"
@@ -509,7 +509,7 @@ def _run_one_candidate(
     skill_dir = skill_dir.resolve()
     # tempfile.gettempdir(), not a hardcoded "/tmp/...": an unresolved driveless
     # Path("/tmp/...") stringifies without a drive letter on Windows (e.g.
-    # "\tmp\foo"), which Docker Desktop can't bind-mount — the container ends up
+    # "\tmp\foo"), which Docker Desktop can't bind-mount - the container ends up
     # writing its logs nowhere the host can see, and every run looks silently
     # clean instead of erroring.
     scratch_dir = Path(tempfile.gettempdir()) / f"sentinel-scratch-{uuid.uuid4().hex[:12]}"
@@ -545,7 +545,7 @@ def _run_one_candidate(
         docker_cmd += ["-e", f"{key}={value}"]
 
     if allow_network:
-        # No sinkhole, no interception — strace still runs, but there is no
+        # No sinkhole, no interception - strace still runs, but there is no
         # decrypted host/path/body for this run (documented tradeoff of
         # --allow-network: it opts into real egress for deeper testing).
         docker_cmd += ["--network", "bridge"]

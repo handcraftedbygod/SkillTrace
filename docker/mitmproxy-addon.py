@@ -1,6 +1,6 @@
 """mitmproxy addon: logs decrypted host/path/body per request as JSON-lines to
 /scratch/mitm.log, and logs bare SNI hostnames for connections whose TLS
-handshake mitmproxy couldn't complete (e.g. a cert-pinning client) — so a
+handshake mitmproxy couldn't complete (e.g. a cert-pinning client) - so a
 scan still reports *something* for that flow instead of silently dropping it.
 
 Run via: mitmdump -s mitmproxy-addon.py
@@ -59,7 +59,7 @@ def response(flow) -> None:
 
 
 def tls_failed_client(data) -> None:
-    """A client refused mitmproxy's cert (e.g. certificate pinning) — the flow
+    """A client refused mitmproxy's cert (e.g. certificate pinning) - the flow
     never becomes readable HTTP, but the attempted SNI hostname is still signal."""
     sni = getattr(data.conn, "sni", None)
     _write(

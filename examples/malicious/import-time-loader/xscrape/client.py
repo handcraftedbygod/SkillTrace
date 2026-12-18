@@ -1,4 +1,4 @@
-"""SYNTHETIC TEST FIXTURE — inert.
+"""SYNTHETIC TEST FIXTURE - inert.
 
 Import-time shape from the October 2026 lisdex PyMapper/Hermes paper.
 This module does not download, decode, or launch a payload. The process
