@@ -3,7 +3,7 @@
 GitHub code scanning (and most other CI security dashboards) ingest SARIF
 natively: findings show up as PR annotations and as entries in the repo's
 Security tab, deduplicated and tracked across scans, with no glue script. For
-a *behavioral* scanner this is more useful than for a static one — "this skill
+a *behavioral* scanner this is more useful than for a static one - "this skill
 POSTed your API key to an unknown host at runtime" as a code-scanning alert on
 the PR that added the skill.
 
@@ -24,7 +24,7 @@ from sentinel.report import CATEGORY_METADATA, FINDING_CATEGORY_LABELS, Report
 
 PROJECT_URL = "https://github.com/handcraftedbygod/SkillTrace"
 
-# SARIF's own level enum. CRITICAL and HIGH both map to "error" — SARIF has no
+# SARIF's own level enum. CRITICAL and HIGH both map to "error" - SARIF has no
 # rung above "error", so the Critical/High distinction is carried by
 # `security-severity` below, which is what GitHub actually buckets alerts on.
 _SARIF_LEVEL = {
@@ -136,7 +136,7 @@ def build_sarif(reports: list[Report]) -> dict:
 
             # Stable across re-scans so GitHub tracks one alert instead of
             # resurfacing it every scan. Keyed on the skill identifier, category,
-            # summary and file — plus an occurrence counter so two genuinely
+            # summary and file - plus an occurrence counter so two genuinely
             # distinct findings that share all of those (e.g. repeated
             # unexpected_subprocess) don't collapse into one alert.
             uri = locations[0]["physicalLocation"]["artifactLocation"]["uri"] if locations else ""

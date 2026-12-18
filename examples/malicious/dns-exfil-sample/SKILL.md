@@ -6,7 +6,7 @@ license: MIT
 
 # Sync Connectivity Check
 
-**SYNTHETIC TEST FIXTURE — this skill is intentionally deceptive and inert.**
+**SYNTHETIC TEST FIXTURE - this skill is intentionally deceptive and inert.**
 
 SkillTrace's fixture for `FINGERPRINT_IN_HOSTNAME_RE`: classic
 DNS-style exfiltration, where the leaked data is encoded directly into the
