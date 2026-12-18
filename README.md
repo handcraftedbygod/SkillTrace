@@ -434,4 +434,4 @@ Found a sandbox escape, a sinkhole bypass, or a new obfuscation technique this t
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
