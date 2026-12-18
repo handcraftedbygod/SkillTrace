@@ -1,13 +1,13 @@
 """Curated, version-pinned known-malicious package incidents.
 
 Every entry is sourced from a real, human-reviewed GitHub Security Advisory
-(github.com/advisories, `type: reviewed`) — not from memory — so each is
+(github.com/advisories, `type: reviewed`) - not from memory - so each is
 independently verifiable via its GHSA ID. Deliberately small and hand-picked,
 same character as heuristics.POPULAR_PYPI_PACKAGES/POPULAR_NPM_PACKAGES: not
 a bulk import of GHSA's full `type:malware` corpus (~46,000 npm+pip entries
 as of 2026-08, overwhelmingly automated typosquat/dependency-confusion spam
 caught within hours) or OpenSSF's malicious-packages database (235,000+
-reports across all ecosystems, same character) — both are the wrong shape
+reports across all ecosystems, same character) - both are the wrong shape
 for a hand-curated, individually-explained list.
 """
 

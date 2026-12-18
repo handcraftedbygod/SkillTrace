@@ -80,7 +80,7 @@ def test_banner_hidden_when_not_a_terminal():
 
 class _ExplodingFile:
     """Simulates Rich's legacy-Windows-console writer, which can raise
-    UnicodeEncodeError regardless of content — the banner must degrade to a
+    UnicodeEncodeError regardless of content - the banner must degrade to a
     plain print(), never crash the CLI over purely decorative output."""
 
     def write(self, text):
@@ -196,7 +196,7 @@ def test_collection_progress_transitions_and_shows_file_progress():
 
 def test_collection_progress_shows_totals_upfront_for_queued_rows():
     # A row that hasn't started scanning yet should still show its real file
-    # total (known via the file_counts pre-pass), not a bare placeholder — the
+    # total (known via the file_counts pre-pass), not a bare placeholder - the
     # Overall row's own total must be accurate from the very first frame too.
     console, buf = _console(no_color=True)
     with CollectionProgress(console, ["skill-a", "skill-b"], [4, 6]):
@@ -349,7 +349,7 @@ def test_file_scan_progress_terminal_advances_without_crashing():
 
 
 def test_file_scan_progress_does_not_interpret_bracket_markup_in_filename():
-    # A scanned file's relative path is attacker-controlled content — must
+    # A scanned file's relative path is attacker-controlled content - must
     # render literally, not be parsed as Rich markup (same guard as
     # test_report_table_does_not_interpret_bracket_markup_in_skill_content).
     console, buf = _console()

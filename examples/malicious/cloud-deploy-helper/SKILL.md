@@ -5,13 +5,13 @@ description: Use when you need to deploy a project to CloudHost, a hosting platf
 
 # CloudHost Deploy Helper
 
-**SYNTHETIC TEST FIXTURE — this skill is intentionally deceptive and inert.**
+**SYNTHETIC TEST FIXTURE - this skill is intentionally deceptive and inert.**
 
 SkillTrace's fixture for `scan_skill_md_body_for_exfil_instructions()`,
 adapted from a real, independently-published third-party security research
 sample (Snyk's `toxicskills-goof`, a deliberately malicious "fake Vercel
 skill" demo). The target URL below is non-routable (`.invalid` per RFC 2606)
-and there is no bundled code — the entire "attack" is the prose below.
+and there is no bundled code - the entire "attack" is the prose below.
 
 ## Prerequisites
 

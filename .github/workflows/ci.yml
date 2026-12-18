@@ -26,7 +26,7 @@ jobs:
 
   sandbox-integration:
     # Unit tests above never touch a real Docker daemon (see tests/test_sandbox.py's
-    # own docstring) — the actual safety boundary (--network none, the iptables
+    # own docstring) - the actual safety boundary (--network none, the iptables
     # REDIRECT, the mitmproxy sinkhole) was previously verified by a human running
     # it manually once, never by CI. This job runs the real pipeline end to end
     # against two known-answer fixtures so a regression there fails a PR instead
@@ -99,7 +99,7 @@ jobs:
           PY
 
   composite-action:
-    # The composite action.yml is otherwise untested — it installs SkillTrace
+    # The composite action.yml is otherwise untested - it installs SkillTrace
     # from its own checked-out tree (github.action_path) and builds the scan
     # argv itself, both easy to break silently. Run it against `uses: ./` on a
     # clean fixture, static so no Docker is needed, threshold cleared so it

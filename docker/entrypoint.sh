@@ -31,7 +31,7 @@ DNSMASQ_PID=$!
 
 # mitmproxy: upstream_cert=false + connection_strategy=lazy means it never
 # needs a real upstream connection to complete the TLS handshake with the
-# traced process and decrypt/log its request — important since --network
+# traced process and decrypt/log its request - important since --network
 # none (set by the caller) means any upstream attempt mitmproxy itself makes
 # is guaranteed to fail anyway. Runs as a dedicated user so its own outbound
 # attempts can be excluded from the redirect below (otherwise they'd loop
@@ -52,7 +52,7 @@ MITM_PID=$!
 # Local-only iptables REDIRECT: catches every outbound 80/443 attempt,
 # including one that skips DNS and hardcodes a real IP, and routes it into
 # mitmproxy above. Self-contained within this container's own network
-# namespace — no bridge network or host-side NAT involved.
+# namespace - no bridge network or host-side NAT involved.
 iptables -t nat -A OUTPUT -m owner --uid-owner mitmproxy -j RETURN
 iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-port "${MITM_PORT}"
 iptables -t nat -A OUTPUT -p tcp --dport 80 -j REDIRECT --to-port "${MITM_PORT}"
@@ -75,7 +75,7 @@ wait_for_port "${MITM_PORT}" mitmproxy &
 MITM_WAIT_PID=$!
 wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}"
 
-# The skill runs as `sandbox`, not root — so if the host skill dir was mounted
+# The skill runs as `sandbox`, not root - so if the host skill dir was mounted
 # with permissions that user can't read, the candidate would fail to even start
 # and the scan would otherwise look misleadingly clean. Fail loudly instead;
 # sentinel/report.py turns exit 96 into an explicit "inconclusive" finding.
@@ -88,8 +88,8 @@ fi
 # real parent process so dnsmasq/mitmproxy above remain its children rather
 # than getting reparented onto whatever becomes PID 1. If strace itself took
 # over as PID 1 (via exec), it would inherit those still-running background
-# processes as its own children and — since strace's wait loop doesn't
-# distinguish its traced target from unrelated children — block on their
+# processes as its own children and - since strace's wait loop doesn't
+# distinguish its traced target from unrelated children - block on their
 # exit too, and the container would never stop. The caller runs this image
 # with `docker run --init` so a proper init (tini) is the real PID 1; tini
 # stops the container based on this script's own exit, independent of
@@ -97,7 +97,7 @@ fi
 # -u sandbox: run the candidate as the unprivileged user, not container root
 # (see docker/Dockerfile). strace stays root and traces across the uid drop.
 # ponytail: a skill that genuinely needs root (e.g. `apt install` at import)
-# now fails that step — acceptable, and closer to how a skill actually runs on
+# now fails that step - acceptable, and closer to how a skill actually runs on
 # a user's machine; the failed step is still captured as an execve.
 set +e
 strace -f -tt -s 256 -e trace=execve,connect,openat -o /scratch/strace.log -u sandbox -- "$@"
@@ -113,7 +113,7 @@ kill "${DNSMASQ_PID}" "${MITM_PID}" 2>/dev/null || true
 # normalizes this away), the host-side reader is neither of those internal
 # users and gets denied. Flatten to world-readable at the one point that
 # actually crosses the container/host boundary, rather than chasing each
-# writer's own umask. Named explicitly, not a `*.log` glob — chmod follows
+# writer's own umask. Named explicitly, not a `*.log` glob - chmod follows
 # symlinks, and `sandbox` can plant `/scratch/x.log -> /some/root/file`.
 for f in strace.log mitm.log dnsmasq.log; do chmod 644 "/scratch/${f}" 2>/dev/null || true; done
 

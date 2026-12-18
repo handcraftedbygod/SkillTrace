@@ -18,11 +18,11 @@ FENCED_CODE_RE = re.compile(r"```(?:[\w+-]*)\n(.*?)```", re.DOTALL)
 SHELL_PROMPT_RE = re.compile(r"^\s*\$\s+(.+)$", re.MULTILINE)
 
 # Doc-style fill-in-the-blank placeholders (<owner>, __REPO__, {baseDir}) are
-# never valid literal shell/URL syntax — running them as-is either fails
+# never valid literal shell/URL syntax - running them as-is either fails
 # immediately (a "sandbox broke" false alarm) or, worse, resolves against the
 # sandbox's own DNS sinkhole and gets logged as a real network_request finding
 # for a URL that was never actually reachable. ${VAR} is deliberately not
-# matched here — real shell env-var expansion, ambiguous whether the author
+# matched here - real shell env-var expansion, ambiguous whether the author
 # meant it literally. Found independently twice during the launch scan
 # (baoyu-skills' "${BUN_X} {baseDir}/scripts/main.ts", punkscience/agent-skills'
 # "https://__OWNER__.github.io/__REPO__/apt/__KEYRING__").
@@ -33,11 +33,11 @@ PLACEHOLDER_TOKEN_RE = re.compile(r"<[A-Za-z_][\w-]*>|__[A-Z][A-Z0-9_]*__|(?<!\$
 # independently-installable skills across various agent tools (Claude Code,
 # other agent CLIs, Gemini, Cursor, Codex, OpenClaw, Grok), as opposed to VCS
 # internals / CI mirrors / build output. Found via snyk-labs/toxicskills-goof
-# (a third-party security research sample): every skill in that repo —
-# including the actual malicious demo — lives under .agents/skills/ or
+# (a third-party security research sample): every skill in that repo - 
+# including the actual malicious demo - lives under .agents/skills/ or
 # .gemini/skills/, both blanket-excluded by the original "skip all dot-dirs"
 # rule. That rule was right for .git/, .github/, .codex-marketplace/ (VCS/CI/
-# mirror content) and wrong for these — a real, evidence-based correction, not
+# mirror content) and wrong for these - a real, evidence-based correction, not
 # a broadening for its own sake.
 # .grok is Grok Build's Terminal UI skill root (`./.grok/skills/`,
 # `~/.grok/skills/`; docs.grok.com/build/agents-window/skills, 2026-11-23).
@@ -53,12 +53,12 @@ KNOWN_SKILL_INSTALL_DIRS = {
 # SKILL.md, deliberately malformed to test *its* parser's error handling, is
 # never something a real agent loads. Treating it as a scan candidate did
 # nothing but produce a "malformed YAML" warning about content that was never
-# meant to be valid — noise repeated on every repo that vendors that package.
+# meant to be valid - noise repeated on every repo that vendors that package.
 TEST_SCAFFOLDING_DIR_NAMES = {"test", "tests", "__tests__", "fixtures", "testdata", "spec", "__mocks__"}
 
-# Standard, independently-documented credential-file conventions — .env
+# Standard, independently-documented credential-file conventions - .env
 # (dotenv/12-factor), .npmrc (npm's own auth-token docs), .pypirc (twine/PyPI
-# upload credentials), .netrc (curl(1)/git basic-auth) — carved out of the
+# upload credentials), .netrc (curl(1)/git basic-auth) - carved out of the
 # blanket dot-exclusion below so a real hardcoded secret sitting in one of
 # these isn't invisible to the scanner. Unlike KNOWN_SKILL_INSTALL_DIRS, this
 # isn't from a specific skill found during this project's own scan; it's the
@@ -72,9 +72,9 @@ TEST_SCAFFOLDING_DIR_NAMES = {"test", "tests", "__tests__", "fixtures", "testdat
 KNOWN_SECRET_DOTFILES = {".env", ".npmrc", ".pypirc", ".netrc", ".mcp.json"}
 
 # Per-environment dotenv variants (.env.local, .env.production,
-# .env.development.local, ...) are the same credential surface as a bare .env —
+# .env.development.local, ...) are the same credential surface as a bare .env - 
 # dotenv-flow, Next.js, Vite and CRA all document them as the files that hold
-# real per-environment secrets — so a hardcoded key in one was equally invisible
+# real per-environment secrets - so a hardcoded key in one was equally invisible
 # to the scanner before. The template variants are the deliberate exception:
 # they hold placeholders by definition and exist only to be copied.
 _DOTENV_TEMPLATE_SUFFIXES = {"example", "sample", "template", "dist", "defaults"}
@@ -137,7 +137,7 @@ class SkillMetadata:
     license: str | None
     allowed_tools: list | None
     # Drives skill *activation* matching but, unlike description, is never shown
-    # in a skill-picker UI — invisible-instruction attacks hide here instead of
+    # in a skill-picker UI - invisible-instruction attacks hide here instead of
     # in description (HiddenLayer research, "What's the matter with Skills",
     # 2026-07-09).
     when_to_use: str | None
@@ -150,11 +150,11 @@ class SkillMetadata:
 
 
 def _split_tool_tokens(text: str) -> list[str]:
-    """Split on whitespace, except inside a scoped grant's parens — a real
+    """Split on whitespace, except inside a scoped grant's parens - a real
     documented shape (found in a real skill-registry's own AGENTS.md/
     CONTRIBUTING.md during this project's launch scan) is a single
     space-separated string of multiple tool names, e.g. "Read Write Edit
-    Bash" — treating that whole string as one opaque token would silently
+    Bash" - treating that whole string as one opaque token would silently
     miss an unscoped Bash grant hiding among several space-separated tools.
     A scoped grant can legitimately contain its own internal space (e.g.
     "Bash(git commit -m:*)"), which must stay one token, not get shredded."""
@@ -182,7 +182,7 @@ def _split_tool_tokens(text: str) -> list[str]:
 def normalize_allowed_tools(raw: object) -> list[str]:
     """allowed-tools is commonly a YAML list, but a single space-separated
     string (possibly naming several tools at once) is also a real documented
-    shape — tolerate both rather than silently dropping either."""
+    shape - tolerate both rather than silently dropping either."""
     if raw is None:
         return []
     if isinstance(raw, str):
@@ -194,7 +194,7 @@ def normalize_allowed_tools(raw: object) -> list[str]:
 
 def normalize_paths(raw: object) -> list[str]:
     """Cursor's `paths` field is documented as a comma-separated string or a
-    list (cursor.com/docs/skills) — tolerate both, same as allowed-tools."""
+    list (cursor.com/docs/skills) - tolerate both, same as allowed-tools."""
     if raw is None:
         return []
     if isinstance(raw, str):
@@ -205,7 +205,7 @@ def normalize_paths(raw: object) -> list[str]:
 
 
 def _resolves_outside(path: Path, root: Path) -> bool:
-    """True if `path`'s real location escapes `root` — either `path` itself is a
+    """True if `path`'s real location escapes `root` - either `path` itself is a
     symlink out (`config -> ~/.aws/credentials`) or it sits under a symlinked
     directory that points out. Following it on the host would read a file that
     isn't part of the skill at all. Both sides are resolved, so a skill dir that
@@ -218,7 +218,7 @@ def _resolves_outside(path: Path, root: Path) -> bool:
 
 
 def find_skill_md_file(skill_dir: Path) -> Path | None:
-    """Case-insensitive lookup — found "skill.md" (lowercase) used in the wild
+    """Case-insensitive lookup - found "skill.md" (lowercase) used in the wild
     by a real skill in snyk-labs/toxicskills-goof, plausibly specifically to
     evade tools that hardcode the exact-case "SKILL.md" filename.
 
@@ -244,7 +244,7 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
     match = FRONTMATTER_RE.match(text)
 
     if match is None:
-        # No frontmatter delimiters at all — tolerate it as metadata-less.
+        # No frontmatter delimiters at all - tolerate it as metadata-less.
         return SkillMetadata(
             name=None,
             description=None,
@@ -285,15 +285,15 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
 
 def discover_skill_directories(root: Path) -> list[Path]:
     """Find every directory under root that directly contains a SKILL.md
-    (case-insensitive), skipping hidden/dot directories — except the known
+    (case-insensitive), skipping hidden/dot directories - except the known
     agent-tool skill-install conventions (KNOWN_SKILL_INSTALL_DIRS), which are
-    real installed-skill locations, not VCS/CI/build-artifact noise — and
+    real installed-skill locations, not VCS/CI/build-artifact noise - and
     skipping conventional test-scaffolding directories (TEST_SCAFFOLDING_DIR_NAMES),
     which hold some other project's own test fixtures, not real skills.
 
     Most repos are a single skill (SKILL.md at root, returned as a 1-item list).
-    Some are collections — one repo bundling many skills, each in its own
-    subdirectory — and have no root SKILL.md at all; without this, those are
+    Some are collections - one repo bundling many skills, each in its own
+    subdirectory - and have no root SKILL.md at all; without this, those are
     invisible to the scanner entirely.
     """
     found = []
@@ -321,12 +321,12 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
     """Walk skill_dir's visible surface (excluding SKILL.md and dotfiles/dot-dirs,
     with one narrow exception below), classifying scripts vs. resources.
 
-    Dot-prefixed paths are deliberately excluded here — that's the skill's normal,
+    Dot-prefixed paths are deliberately excluded here - that's the skill's normal,
     visible inventory. Hidden paths are a separate signal handled by
     heuristics.scan_for_hidden_executable_content(). Exception: a leaf file whose
     name is a known credential-dotfile convention (is_known_secret_dotfile: the
     KNOWN_SECRET_DOTFILES names plus per-environment .env.* variants) is treated
-    as bundled — but only when it's neither executable nor shebang'd, so a script
+    as bundled - but only when it's neither executable nor shebang'd, so a script
     disguised behind one of these names still falls through to the
     hidden-executable check untouched.
     """
@@ -342,13 +342,13 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
         if not path.is_file():
             continue
         # .lower(): a lowercase "skill.md" is still the skill's own root file
-        # (see find_skill_md_file) — without case-insensitivity here, it'd be
+        # (see find_skill_md_file) - without case-insensitivity here, it'd be
         # treated as an ordinary bundled file and scanned twice.
         if path.name.lower() == "skill.md" and path.parent == skill_dir:
             continue
         # .as_posix(), not str(): these paths get shell-quoted and run inside a
         # Linux container. A bare str() gives backslash separators on Windows
-        # hosts (e.g. "scripts\\format.py"), which isn't a valid path on Linux —
+        # hosts (e.g. "scripts\\format.py"), which isn't a valid path on Linux - 
         # the candidate silently fails to open the real file instead of testing it.
         relative_path = path.relative_to(skill_dir).as_posix()
         parts = Path(relative_path).parts

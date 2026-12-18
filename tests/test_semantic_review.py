@@ -1,4 +1,4 @@
-"""Unit tests for sentinel.semantic_review — all Anthropic API calls are mocked;
+"""Unit tests for sentinel.semantic_review - all Anthropic API calls are mocked;
 no real network access or API key needed to run this suite."""
 
 import json
