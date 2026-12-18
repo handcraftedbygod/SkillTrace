@@ -7,7 +7,7 @@
   args: ["--static", "--quiet", "--fail-threshold", "high", "."]
   language: python
   # Any change to a skill's prose, scripts, or dependency manifests re-triggers
-  # the scan (pass_filenames is false — the whole repo is re-scanned, `files`
+  # the scan (pass_filenames is false - the whole repo is re-scanned, `files`
   # only decides *when*).
   files: (?i)(^|/)(skill\.md$|.*\.(py|js|ts|sh|rb|pl)$|requirements\.txt$|package\.json$)
   pass_filenames: false

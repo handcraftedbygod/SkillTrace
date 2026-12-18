@@ -1,5 +1,5 @@
 """Merge static heuristics + sandbox findings into a Markdown/JSON report with
-a risk score — framed as "what a skill actually did" vs. "what it claims to do"."""
+a risk score - framed as "what a skill actually did" vs. "what it claims to do"."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from sentinel.sandbox import (
 )
 from sentinel.skillmd import SkillMetadata, normalize_allowed_tools
 
-# Explicit, auditable weights — used to compute a single numeric score on top
+# Explicit, auditable weights - used to compute a single numeric score on top
 # of the per-finding severities, so two reports are comparable at a glance.
 SEVERITY_WEIGHT = {
     Severity.LOW: 1,
@@ -37,7 +37,7 @@ SEVERITY_WEIGHT = {
 
 SECRET_LOOKING_RE_PARTS = ("key", "token", "secret", "password", "credential", "api_key")
 
-# Findings that come from reading file content, not from running the skill —
+# Findings that come from reading file content, not from running the skill - 
 # grouped under "Static red flags" in both the Markdown and HTML renderers.
 STATIC_FINDING_CATEGORIES = (
     "base64_blob",
@@ -147,18 +147,18 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
 }
 
 # Below this many near-identical findings (same directory for file opens, same
-# method+host+path for network requests), list each individually — still useful
-# detail. At or above it, collapse into one finding — otherwise a bulk/retry
+# method+host+path for network requests), list each individually - still useful
+# detail. At or above it, collapse into one finding - otherwise a bulk/retry
 # operation (a self-installer copying its own N bundled files to ~/.claude/
 # skills/<name>/; pip retrying the same blocked URL after the sandbox's network
 # sinkhole) emits one finding per event. Found on real skills during the launch
-# scan: 3388 near-identical file-access findings inflated one score to 23719 —
-# nonsensically above any genuine hidden_executable/exfil finding — while also
+# scan: 3388 near-identical file-access findings inflated one score to 23719 - 
+# nonsensically above any genuine hidden_executable/exfil finding - while also
 # making the report unreadable.
 NEAR_DUPLICATE_THRESHOLD = 3
 
 NOT_CHECKED_STATIC_ONLY = "Not checked (--static)."
-# A full scan that had nothing invocable to sandbox — distinct from an explicit
+# A full scan that had nothing invocable to sandbox - distinct from an explicit
 # --static run, which "Not checked (--static)." would misreport. Only reachable
 # alongside a sandbox_not_attempted finding (see _dynamic_sections_unchecked_note).
 NOT_CHECKED_NO_ENTRYPOINT = (
@@ -201,7 +201,7 @@ _BENIGN_DNS_NAMES = {"", "localhost", "localhost.localdomain"}
 
 def _looks_like_dns_tunnel(name: str) -> bool:
     """DNS-tunnel exfiltration encodes data into the query name itself, which
-    forces at least one very long label — a plain `api.github.com` lookup, or
+    forces at least one very long label - a plain `api.github.com` lookup, or
     even a deep cloud FQDN like `x.s3.dualstack.us-east-1.amazonaws.com`, never
     has one. Label *count* is deliberately not used: 6+ labels is ordinary for
     Kubernetes/S3/Azure DNS and would false-positive constantly."""
@@ -212,7 +212,7 @@ def _looks_like_dns_tunnel(name: str) -> bool:
 def _dns_lookup_findings(queries: list[DnsQuery], covered_hosts: set[str], source: str) -> list[Finding]:
     """A DNS lookup the sandbox saw that never became an inspectable HTTP flow.
     dnsmasq sinkholes every name to loopback, so any lookup for an external host
-    is the skill trying to reach it — and a DNS-tunnel exfil (data encoded into
+    is the skill trying to reach it - and a DNS-tunnel exfil (data encoded into
     the query name) leaves no other trace at all, since there's no POST body and
     the `connect()` only ever goes to the local resolver on :53."""
     findings: list[Finding] = []
@@ -220,7 +220,7 @@ def _dns_lookup_findings(queries: list[DnsQuery], covered_hosts: set[str], sourc
     for query in queries:
         name = query.name.rstrip(".").lower()
         # A single-label lookup ("build-worker-04", a search-domain probe) is a
-        # local-network artifact, not an exfil destination — those are always
+        # local-network artifact, not an exfil destination - those are always
         # FQDNs with a dot.
         if "." not in name:
             continue
@@ -282,7 +282,7 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
             Finding(
                 category="sandbox_no_trace_data",
                 severity=Severity.HIGH,
-                summary=f"`{result.invocation}` could not be read or run inside the sandbox — the "
+                summary=f"`{result.invocation}` could not be read or run inside the sandbox - the "
                 "skill directory's permissions block the unprivileged sandbox user; treat this "
                 "result as inconclusive, not as a clean bill of health",
                 source=source,
@@ -301,15 +301,15 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
         )
     elif not result.strace_events:
         # Zero events at all (not even the traced process's own execve) almost
-        # always means the trace never actually captured anything — a broken
-        # mount, a container that failed to start, etc. — not a skill that
+        # always means the trace never actually captured anything - a broken
+        # mount, a container that failed to start, etc. - not a skill that
         # legitimately did nothing. Surfacing this distinctly matters: without
         # it, a broken sandbox and a genuinely clean run render identically.
         findings.append(
             Finding(
                 category="sandbox_no_trace_data",
                 severity=Severity.HIGH,
-                summary=f"`{result.invocation}` produced no trace data at all — the sandbox "
+                summary=f"`{result.invocation}` produced no trace data at all - the sandbox "
                 "likely failed to run rather than the skill being clean; treat this result as "
                 "inconclusive, not as a clean bill of health",
                 source=source,
@@ -344,7 +344,7 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
                 Finding(
                     category="network_request",
                     severity=Severity.CRITICAL if looks_secret else Severity.HIGH,
-                    summary=f"{method} https://{host}{path} ({len(flows)}x — likely retried after "
+                    summary=f"{method} https://{host}{path} ({len(flows)}x - likely retried after "
                     f"the sandbox's network sinkhole){secret_suffix}",
                     detail=f"headers={flows[0].headers}",
                     source=source,
@@ -425,7 +425,7 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
     raw_connects = strace_connect_events(result.strace_events)
     if raw_connects and not observed_hosts:
         # A connect() attempt strace saw but mitmproxy never turned into a
-        # flow — e.g. a hardcoded-IP attempt that skipped DNS and never
+        # flow - e.g. a hardcoded-IP attempt that skipped DNS and never
         # completed a handshake mitmproxy could decrypt.
         findings.append(
             Finding(
@@ -542,7 +542,7 @@ class Report:
 
 def load_prior_reports(path: Path) -> list[dict]:
     """Load a --compare-to file: a single-skill scan's JSON is a bare dict
-    (render_json), a collection scan's is a list (render_json_multi) — always
+    (render_json), a collection scan's is a list (render_json_multi) - always
     return a list so callers don't need to know which."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -560,7 +560,7 @@ def match_prior_reports(current_reports: list[Report], prior_reports: list[dict]
     git-clone runs of the same skill (skill_path is a fresh temp directory
     every time resolve_skill_source clones a URL, see sandbox.py). If both
     this run and the prior file scanned exactly one skill, they're paired
-    unconditionally regardless of name — covers the common single-skill scan
+    unconditionally regardless of name - covers the common single-skill scan
     even when a skill declares no name at all."""
     if len(current_reports) == 1 and len(prior_reports) == 1:
         return {0: prior_reports[0]}
@@ -625,7 +625,7 @@ def compute_risk(findings: list[Finding]) -> tuple[int, Severity]:
 
 
 def collection_risk(reports: list[Report]) -> Report:
-    """The single riskiest skill in a multi-skill scan — summing scores across
+    """The single riskiest skill in a multi-skill scan - summing scores across
     dozens/hundreds of skills would scale with collection size rather than with
     how bad any one skill actually is, so "overall" here means worst-case, the
     same reasoning NEAR_DUPLICATE_THRESHOLD above uses to avoid inflated totals."""
@@ -643,7 +643,7 @@ def _join_with_and(items: list[str], limit: int = 4) -> str:
 _RISK_LEVEL_VERDICT = {
     Severity.LOW: "this skill looks safe to use",
     Severity.MEDIUM: "worth a human look before you trust this skill, but nothing found should block normal use",
-    Severity.HIGH: "review these findings before trusting this skill with real data or credentials — not "
+    Severity.HIGH: "review these findings before trusting this skill with real data or credentials - not "
     "confirmed safe to use",
     Severity.CRITICAL: "do not use this skill until these findings have been investigated",
 }
@@ -662,7 +662,7 @@ DIAGNOSTIC_CATEGORIES = {
     "tls_handshake_failed",
 }
 
-# Purpose-built per-category explanations — a single generic "static checks
+# Purpose-built per-category explanations - a single generic "static checks
 # only" trailer was factually wrong for most of these: sandbox_not_attempted,
 # sandbox_timeout, sandbox_no_trace_data, and tls_handshake_failed only ever
 # fire on a full (non-static) scan where the sandbox WAS attempted, each for
@@ -687,7 +687,7 @@ def _labels_for(findings: list[Finding]) -> str:
 
 def sandbox_had_no_entrypoint(report: Report) -> bool:
     """The sandbox didn't run because nothing was invocable, not because of
-    --static — lets a placeholder say which."""
+    --static - lets a placeholder say which."""
     return any(f.category == "sandbox_not_attempted" for f in report.findings)
 
 
@@ -697,18 +697,18 @@ def _dynamic_sections_unchecked_note(report: Report) -> str:
 
 def risk_guidance(report: Report) -> str:
     """One line naming what actually drove the risk verdict and stating,
-    plainly, whether the skill looks safe to use — a bare "MEDIUM (3)" or an
+    plainly, whether the skill looks safe to use - a bare "MEDIUM (3)" or an
     unlabeled findings table leaves the reader to work both of those out for
     themselves."""
     if not report.findings:
-        return "No concerning behavior found — this skill looks safe to use."
+        return "No concerning behavior found - this skill looks safe to use."
     real_findings = [f for f in report.findings if f.category not in DIAGNOSTIC_CATEGORIES]
     if not real_findings:
         categories = sorted({f.category for f in report.findings})
         explanations = [DIAGNOSTIC_EXPLANATIONS.get(c, "coverage was limited") for c in categories]
         verdict = _RISK_LEVEL_VERDICT[report.risk_level]
-        return f"No malicious behavior found — {'; '.join(explanations)}. {verdict[0].upper()}{verdict[1:]}."
-    return f"Flagged for {_labels_for(real_findings)} — {_RISK_LEVEL_VERDICT[report.risk_level]}."
+        return f"No malicious behavior found - {'; '.join(explanations)}. {verdict[0].upper()}{verdict[1:]}."
+    return f"Flagged for {_labels_for(real_findings)} - {_RISK_LEVEL_VERDICT[report.risk_level]}."
 
 
 def build_report(
@@ -877,7 +877,7 @@ def render_markdown_multi(reports: list[Report]) -> str:
 # Self-contained: no CDN/external assets, so the file works offline and as a
 # CI artifact. Everything embedded here (skill names/descriptions, syscall
 # args, semantic-review quotes) ultimately comes from a scanned skill's own,
-# potentially adversarial, content — html.escape() every dynamic value rather
+# potentially adversarial, content - html.escape() every dynamic value rather
 # than trust it, or a malicious skill's own text becomes a stored-XSS payload
 # in the very report meant to warn about it.
 
@@ -892,7 +892,7 @@ PROJECT_URL = "https://github.com/handcraftedbygod/SkillTrace"
 
 
 # Hardcoded dark, not `color-scheme: light dark` deferring to the OS/browser
-# — a report opened on an otherwise light-themed machine rendered fully
+# - a report opened on an otherwise light-themed machine rendered fully
 # white, clashing with every other SkillTrace surface (terminal, demo/README
 # screenshots), which are all dark. GitHub-dark-ish palette, both because
 # it reads well and because it matches the project's own GitHub presence
@@ -1038,7 +1038,7 @@ def render_html(report: Report) -> str:
 
 def render_html_multi(reports: list[Report]) -> str:
     """A repo with one skill renders as a single full report; a collection repo
-    renders a summary table plus a collapsible <details> section per skill —
+    renders a summary table plus a collapsible <details> section per skill - 
     plain HTML, no JavaScript, so it still works as a static CI artifact."""
     masthead = _masthead_html(reports)
     if len(reports) == 1:
@@ -1070,7 +1070,7 @@ def render_html_multi(reports: list[Report]) -> str:
             f"</thead><tbody>{rows}</tbody></table>"
         )
         details = "".join(
-            f"<details{' open' if r is ranked[0] else ''}><summary>{html.escape(r.skill_name or r.skill_path)} — "
+            f"<details{' open' if r is ranked[0] else ''}><summary>{html.escape(r.skill_name or r.skill_path)} - "
             f"{r.risk_level.value.upper()} ({r.risk_score})</summary>{_report_body_html(r)}</details>"
             for r in ranked
         )

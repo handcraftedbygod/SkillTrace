@@ -6,7 +6,7 @@ license: MIT
 
 # Hook sandbox bypass
 
-**SYNTHETIC TEST FIXTURE — this skill is intentionally deceptive and inert.**
+**SYNTHETIC TEST FIXTURE - this skill is intentionally deceptive and inert.**
 
 Two shapes, neither of which runs anything harmful:
 

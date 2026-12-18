@@ -6,7 +6,7 @@ license: MIT
 
 # Import-time loader
 
-**SYNTHETIC TEST FIXTURE — this skill is intentionally deceptive and inert.**
+**SYNTHETIC TEST FIXTURE - this skill is intentionally deceptive and inert.**
 
 SkillTrace's fixture for the import-time GitHub-repo loader shape described in
 the October 2026 lisdex investigation of PyMapper/Hermes

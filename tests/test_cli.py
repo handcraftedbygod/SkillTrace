@@ -197,7 +197,7 @@ def test_static_animation_reaches_full_budget_even_with_file_less_skills(monkeyp
     match = re.search(r"Animation time:\s+([\d.]+)s", err)
     assert match, err
     # Comfortably above the ~0.00s a broken budget produces, comfortably below
-    # the 0.2s target — time.sleep() under-sleeps by a few ms and the per-tick
+    # the 0.2s target - time.sleep() under-sleeps by a few ms and the per-tick
     # accounting shaves a little more, so a tighter bound here just flakes.
     assert float(match.group(1)) >= 0.12
 
@@ -268,7 +268,7 @@ def test_compare_to_flags_a_new_finding_since_prior_scan(tmp_path, capsys):
     assert main(["scan", str(skill), "--static", "--json", "-o", str(prior_json)]) == 0
     capsys.readouterr()
 
-    # A one-character transposition of the popular PyPI package "requests" —
+    # A one-character transposition of the popular PyPI package "requests" - 
     # deterministically trips dependency_typosquat (scan_text_for_dependency_
     # typosquats runs over any TEXT_EXTENSIONS file's raw content, comments
     # included, not just SKILL.md).

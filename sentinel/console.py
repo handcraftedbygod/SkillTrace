@@ -5,7 +5,7 @@ ANSI banner/mascot.
 `markup=False` on every Console is load-bearing, not cosmetic: finding
 summaries, skill descriptions, and source strings come from scanned skill
 content, which is adversarial input. Rich's default bracket markup
-(`[bold red]...[/]`, and `[link=...]` in particular — a known OSC-8
+(`[bold red]...[/]`, and `[link=...]` in particular - a known OSC-8
 hyperlink-injection vector) must not be live on attacker-controlled text,
 the same reason report.py's HTML renderer runs everything through
 html.escape().
@@ -41,7 +41,7 @@ from sentinel.report import (
 
 SEVERITY_STYLE = {
     Severity.LOW: "green",
-    # gold3, not the default ANSI "yellow" — reads as amber against a dark
+    # gold3, not the default ANSI "yellow" - reads as amber against a dark
     # terminal background instead of a harsh caution-siren yellow.
     Severity.MEDIUM: "gold3",
     Severity.HIGH: "dark_orange",
@@ -49,7 +49,7 @@ SEVERITY_STYLE = {
 }
 
 # figlet "ansi_shadow" font, generated once (`pyfiglet.Figlet(font="ansi_shadow").renderText("SKILLTRACE")`)
-# and pasted as a literal constant — a fixed word never needs a runtime ASCII-art
+# and pasted as a literal constant - a fixed word never needs a runtime ASCII-art
 # generator dependency.
 _WORDMARK_ART = "\n".join(
     line.rstrip()
@@ -76,11 +76,11 @@ _QUICKSTART = [
 def make_console(*, stderr: bool, no_color: bool = False) -> Console:
     # No `file=` kwarg: leaving it unset makes Rich resolve sys.stdout/sys.stderr
     # dynamically on every write (via Console.file's property), not a reference
-    # captured at construction time — matters for pytest's capsys, which swaps
+    # captured at construction time - matters for pytest's capsys, which swaps
     # the streams after the test body starts.
     #
     # no_color=None (not False) when --no-color wasn't passed: Rich only reads
-    # the NO_COLOR env var itself when no_color is None — passing an explicit
+    # the NO_COLOR env var itself when no_color is None - passing an explicit
     # False, even as a default, would silently defeat NO_COLOR support.
     #
     # color_system=None (not just no_color=True) when --no-color *was* passed:
@@ -102,7 +102,7 @@ def maybe_print_banner(console: Console) -> None:
         return
     try:
         console.print(_WORDMARK_ART, style="bold cyan")
-        version_line = f"v{__version__} — behavioral scanner for agent skills (Claude, Cursor, Codex, Grok)"
+        version_line = f"v{__version__} - checks agent skills for Claude, Cursor, Codex, and Grok"
         capability_line = "Static heuristics · Dynamic sandbox tracing · Semantic review (opt-in)"
         console.print(version_line.center(_WORDMARK_WIDTH), style="white")
         console.print(capability_line.center(_WORDMARK_WIDTH), style="cyan")
@@ -110,7 +110,7 @@ def maybe_print_banner(console: Console) -> None:
     except UnicodeEncodeError:
         # Rich's legacy-Windows console writer (old cmd.exe / non-VT-capable
         # consoles) talks to the Win32 console API directly rather than through
-        # sys.stdout, bypassing the UTF-8 stream reconfigure in cli.main() — it
+        # sys.stdout, bypassing the UTF-8 stream reconfigure in cli.main() - it
         # can fail outright on some non-VT consoles regardless of content.
         # Plain builtin print() sidesteps that code path entirely. A purely
         # decorative banner must never crash the CLI over it.
@@ -154,14 +154,14 @@ class SkillProgress:
 class _CreepingProgressBar:
     """A percentage bar for the stretch of a skill's scan with no fractional
     signal left to report (the file pass is done, but candidate-building,
-    semantic review, or the sandbox run itself may still be ahead — none of
+    semantic review, or the sandbox run itself may still be ahead - none of
     which report incremental progress). Climbs quickly at first, then eases
     toward (never quite reaching) 99%, so the bar keeps visibly moving in
     step with the still-active "Scanning" status instead of sitting frozen
     at a 100% that would falsely claim this skill is done. Recomputed fresh
     on every repaint (including Live's own background refresh ticks, not
     just our explicit updates), the same self-animating pattern rich.spinner.
-    Spinner uses — real elapsed time, not a fixed step sequence."""
+    Spinner uses - real elapsed time, not a fixed step sequence."""
 
     def __init__(self, start_time: float, tau: float = 2.5, width: int = 18):
         self.start_time = start_time
@@ -185,7 +185,7 @@ class _CreepingProgressBar:
 
     def __rich_measure__(self, console, options):
         # Without this, Rich falls back to measuring this frame's actual
-        # rendered text — "3%" is narrower than "42%" — and the outer table's
+        # rendered text - "3%" is narrower than "42%" - and the outer table's
         # Progress column visibly resizes frame to frame as the live
         # percentage's digit count changes. Measure a fixed reference (same
         # column widths _progress_cell uses) so it doesn't.
@@ -193,10 +193,10 @@ class _CreepingProgressBar:
 
 
 def _status_cell(row: SkillProgress):
-    # A live rich.spinner.Spinner, not a static "⟳" glyph — its render() reads
+    # A live rich.spinner.Spinner, not a static "⟳" glyph - its render() reads
     # the wall clock on every repaint, so it visibly spins on Live's own
     # refresh_per_second ticks even while this skill's row hasn't changed
-    # (e.g. mid-sandbox-run, well past the static file-scan pass — "Scanning"
+    # (e.g. mid-sandbox-run, well past the static file-scan pass - "Scanning"
     # covers the whole per-skill pipeline start to finish, not just the static
     # file pass, so the row doesn't relabel itself partway through).
     if row.status == "Scanning" and row.spinner is not None:
@@ -282,12 +282,12 @@ def _build_progress_table(rows: list[SkillProgress]) -> Table:
 
 class CollectionProgress:
     """Live-updating stderr table for a multi-skill collection scan. Only
-    meaningful on a real terminal — callers should check `console.is_terminal`
+    meaningful on a real terminal - callers should check `console.is_terminal`
     themselves and fall back to plain print lines otherwise (Live is silent
     off-TTY anyway when transient, so this doesn't guard against that itself).
 
     file_counts is required upfront (not discovered lazily per-row) so every
-    row — including ones still Queued — shows a real "done/total" and the
+    row - including ones still Queued - shows a real "done/total" and the
     Overall row's aggregate is accurate from the very first frame, rather than
     growing as each skill starts."""
 
@@ -307,7 +307,7 @@ class CollectionProgress:
     def _refresh(self) -> None:
         # refresh=True: without it, Live only repaints on its own timer, and a
         # skill with a handful of tiny files can finish scanning faster than
-        # that tick — every intermediate state gets skipped and the bar jumps
+        # that tick - every intermediate state gets skipped and the bar jumps
         # straight to 100% having never shown the real fill in between.
         self._live.update(_build_progress_table(self._rows), refresh=True)
 
@@ -320,7 +320,7 @@ class CollectionProgress:
         # an advance_file() call to trigger the creep bar below - start it
         # immediately, since there's no file phase to show first either way.
         row.creep_start = monotonic() if row.files_total == 0 else None
-        # spinner must be set before status flips to "Scanning" — Live's
+        # spinner must be set before status flips to "Scanning" - Live's
         # background refresh thread can repaint between these two statements,
         # and _status_cell reads status="Scanning" with spinner still None
         # as a KeyError (not a valid key in its status->text/style map).
@@ -334,7 +334,7 @@ class CollectionProgress:
         row.issues = running_issues
         if row.files_done >= row.files_total:
             # File pass just finished but the skill isn't done yet (finish()
-            # hasn't landed) — start the creeping bar for whatever's left
+            # hasn't landed) - start the creeping bar for whatever's left
             # (candidate-building, semantic review, the sandbox run itself).
             row.creep_start = monotonic()
         self._refresh()
@@ -373,15 +373,15 @@ def busy_status(console: Console, message: str, *, quiet: bool):
 @contextmanager
 def file_scan_progress(console: Console, total: int, *, quiet: bool):
     """Real percentage bar over a skill's bundled files during the static
-    pass — total is known upfront (discover_bundled_files has already run),
+    pass - total is known upfront (discover_bundled_files has already run),
     so this is an honest count, not a fake/simulated fill. Yields a callback
     to advance it; a no-op callback when there's nothing to show (--quiet,
     non-terminal, zero files, or nested inside a collection scan's own Live
-    table — Rich doesn't support two Live displays at once, same constraint
+    table - Rich doesn't support two Live displays at once, same constraint
     busy_status already works around for the sandbox spinner).
 
     markup=False on every TextColumn here, not just the Console: a scanned
-    file's own relative path — attacker-controlled content — is interpolated
+    file's own relative path - attacker-controlled content - is interpolated
     directly into the filename column, and Rich's TextColumn has its own
     independent markup flag (default True) that Console's markup=False does
     not implicitly override."""
@@ -431,7 +431,7 @@ def _findings_table(findings: list) -> Table:
 
 
 def _scan_summary_grid(report: Report) -> Table:
-    # Context that's always worth showing, findings or not — otherwise a
+    # Context that's always worth showing, findings or not - otherwise a
     # clean result ("Risk score: 0, No findings.") looks identical to the
     # tool having done nothing at all, rather than having checked thoroughly.
     grid = Table.grid(padding=(0, 2))
@@ -507,7 +507,7 @@ def print_summary_table(console: Console, reports: list[Report]) -> None:
         console.print(_findings_table(shown))
         remaining = len(real_findings) - len(shown)
         if remaining > 0:
-            console.print(f"...and {remaining} more finding(s) for {worst.skill_name or worst.skill_path} — see the full report.", style="dim")
+            console.print(f"...and {remaining} more finding(s) for {worst.skill_name or worst.skill_path} - see the full report.", style="dim")
 
 
 def file_link(path: str) -> Text:
@@ -530,7 +530,7 @@ def print_reports_generated(console: Console, *, html: str, json: str, markdown:
     # line: this is the only record of where the auto-written files landed.
     console.print()
     console.print("Reports generated:", style="bold")
-    console.print("Click a path below to open it — HTML gives the full interactive report.", style="dim")
+    console.print("Click a path below to open it - HTML gives the full interactive report.", style="dim")
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="cyan")
     grid.add_column()
@@ -565,7 +565,7 @@ def print_scan_complete(
             if count:
                 grid.add_row(f"{severity.value.capitalize()} severity:", Text(str(count), style=SEVERITY_STYLE[severity]))
     if animation_s > 0:
-        # --static can genuinely finish in single-digit milliseconds — split
+        # --static can genuinely finish in single-digit milliseconds - split
         # out so the reported time doesn't quietly include deliberate pacing
         # (see cli.py's STATIC_ANIMATION_BUDGET_S) as if it were real scan work.
         grid.add_row("Scan time:", f"{max(elapsed_s - animation_s, 0):.2f}s")
@@ -582,7 +582,7 @@ def print_comparison(console: Console, report: Report, comparison: ReportCompari
         console.print(f"{label}: no change since last scan ({since}).", style="dim")
         return
     console.print()
-    console.print(f"{label} — since last scan ({since}):", style="bold")
+    console.print(f"{label} - since last scan ({since}):", style="bold")
     if comparison.new_findings:
         console.print(f"{len(comparison.new_findings)} new finding(s):", style="bold red")
         console.print(_findings_table(comparison.new_findings))

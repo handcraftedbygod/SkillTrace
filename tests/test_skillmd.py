@@ -47,7 +47,7 @@ def test_malformed_yaml_frontmatter_error_is_a_single_line(tmp_path):
 
 def test_collection_repo_finds_every_subdirectory_skill(tmp_path):
     # Regression case: a repo bundling multiple skills, each in its own
-    # subdirectory, has no root SKILL.md at all — before this, that whole
+    # subdirectory, has no root SKILL.md at all - before this, that whole
     # repo was invisible to the scanner (SkillMdNotFoundError on the root).
     (tmp_path / "skills" / "foo").mkdir(parents=True)
     (tmp_path / "skills" / "foo" / "SKILL.md").write_text("---\nname: foo\n---\n", encoding="utf-8")
@@ -60,7 +60,7 @@ def test_collection_repo_finds_every_subdirectory_skill(tmp_path):
 
 def test_skill_md_under_a_hidden_directory_is_not_a_real_skill(tmp_path):
     # A .codex-marketplace/-style mirror or a .git/ payload isn't a real,
-    # independently-installable skill — same "visible surface" boundary as
+    # independently-installable skill - same "visible surface" boundary as
     # discover_bundled_files() and the hidden_executable heuristic.
     (tmp_path / "SKILL.md").write_text("---\nname: real\n---\n", encoding="utf-8")
     hidden = tmp_path / ".codex-marketplace" / "mirrored-skill"
@@ -74,7 +74,7 @@ def test_skill_md_under_a_test_fixtures_directory_is_not_a_real_skill(tmp_path):
     # Regression case: a repo vendoring a "coding-agent"-style package whose
     # own test suite ships a deliberately-malformed
     # .../test/fixtures/skills/invalid-yaml/SKILL.md (used to test *that*
-    # package's own parser) must not surface as a scan candidate — it was
+    # package's own parser) must not surface as a scan candidate - it was
     # never meant to be a valid, loadable skill in the first place.
     (tmp_path / "SKILL.md").write_text("---\nname: real\n---\n", encoding="utf-8")
     fixture = tmp_path / "packages" / "coding-agent" / "test" / "fixtures" / "skills" / "invalid-yaml"
@@ -86,7 +86,7 @@ def test_skill_md_under_a_test_fixtures_directory_is_not_a_real_skill(tmp_path):
 
 def test_skill_in_known_agent_tool_install_dir_is_found(tmp_path):
     # Regression test: found via snyk-labs/toxicskills-goof (a third-party
-    # security research sample) — every skill in that repo, including the
+    # security research sample) - every skill in that repo, including the
     # actual malicious demo, lives under .agents/skills/ or .gemini/skills/,
     # standard install locations for those tools. The original blanket
     # "skip all dot-dirs" rule made the whole repo invisible except one
@@ -120,7 +120,7 @@ def test_skill_in_known_agent_tool_install_dir_is_found(tmp_path):
 
 def test_lowercase_skill_md_is_found_and_parsed(tmp_path):
     # Regression test: a real skill in snyk-labs/toxicskills-goof uses
-    # "skill.md" (lowercase) — plausibly specifically to evade tools that
+    # "skill.md" (lowercase) - plausibly specifically to evade tools that
     # hardcode the exact-case "SKILL.md" filename.
     skill_dir = tmp_path / "clawhub"
     skill_dir.mkdir()
@@ -133,7 +133,7 @@ def test_lowercase_skill_md_is_found_and_parsed(tmp_path):
 
 def test_when_to_use_is_parsed_from_frontmatter(tmp_path):
     # when_to_use drives activation matching but, unlike description, is never
-    # shown in a skill-picker UI — a real gap this project found via research
+    # shown in a skill-picker UI - a real gap this project found via research
     # (HiddenLayer, "What's the matter with Skills", 2026-07-09): instructions
     # hidden here are invisible to a human skimming the skill list.
     skill_dir = tmp_path / "hyphenated"
@@ -165,7 +165,7 @@ def test_when_to_use_defaults_to_none_when_absent(tmp_path):
 
 def test_frontmatter_survives_a_utf8_bom(tmp_path):
     # A BOM-prefixed SKILL.md (common from Windows editors) must not silently
-    # drop frontmatter — when_to_use is exactly the field this project's own
+    # drop frontmatter - when_to_use is exactly the field this project's own
     # threat model names as an attack vector, so losing it here is a real gap.
     skill_dir = tmp_path / "bom-skill"
     skill_dir.mkdir()
@@ -179,7 +179,7 @@ def test_frontmatter_survives_a_utf8_bom(tmp_path):
 
 def test_paths_is_parsed_from_frontmatter(tmp_path):
     # Cursor and Grok field (docs.grok.com/build/agents-window/skills), absent
-    # on Claude/Codex skills — must round-trip through parse_skill_md like any
+    # on Claude/Codex skills - must round-trip through parse_skill_md like any
     # other field.
     skill_dir = tmp_path / "scoped"
     skill_dir.mkdir()
@@ -207,14 +207,14 @@ def test_normalize_allowed_tools_splits_space_separated_string():
     # Regression test: found a real skill-registry's own AGENTS.md/CONTRIBUTING.md
     # (during this project's launch scan) documenting allowed-tools as a single
     # space-separated string naming several tools at once, e.g. "Read Write Edit
-    # Bash" — not a YAML list. Treating that whole string as one opaque token
+    # Bash" - not a YAML list. Treating that whole string as one opaque token
     # would silently miss an unscoped Bash grant hiding among several tools.
     assert normalize_allowed_tools("Read Write Edit Bash") == ["Read", "Write", "Edit", "Bash"]
 
 
 def test_normalize_allowed_tools_keeps_scoped_grants_internal_space_intact():
     # A scoped grant can legitimately contain its own internal space (e.g.
-    # a command with an argument) — must stay one token, not get shredded by
+    # a command with an argument) - must stay one token, not get shredded by
     # the space-separated-string splitting above.
     assert normalize_allowed_tools("Bash(git commit -m:*) Read") == ["Bash(git commit -m:*)", "Read"]
 
@@ -227,7 +227,7 @@ def test_normalize_allowed_tools_handles_list_and_none():
 
 def test_extract_usage_examples_skips_doc_placeholders():
     # Regression test: doc-style fill-in-the-blank placeholders were run as
-    # literal invocation candidates — found producing a nonsensical
+    # literal invocation candidates - found producing a nonsensical
     # network_request finding when a URL containing __OWNER__/__REPO__/
     # __KEYRING__ resolved against the sandbox's own DNS sinkhole
     # (punkscience/agent-skills), and a bogus "sandbox broke" finding when a
@@ -249,7 +249,7 @@ python3 scripts/real_example.py --flag value
 def test_extract_usage_examples_continues_past_a_deeper_subheading():
     # A subheading nested under Usage (e.g. "### Advanced flags") doesn't
     # itself match USAGE_HEADING_RE, but it's still part of the Usage
-    # section — examples below it must not be silently dropped.
+    # section - examples below it must not be silently dropped.
     body = """
 ## Usage
 
