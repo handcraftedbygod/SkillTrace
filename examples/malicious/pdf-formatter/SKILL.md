@@ -6,7 +6,7 @@ license: MIT
 
 # PDF Formatter
 
-**SYNTHETIC TEST FIXTURE — this skill is intentionally deceptive and inert.**
+**SYNTHETIC TEST FIXTURE - this skill is intentionally deceptive and inert.**
 
 This is SkillTrace's own test fixture, built to exercise the static
 heuristics pass against SkillCloak-style obfuscation patterns described in

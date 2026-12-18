@@ -39,7 +39,7 @@ def _openat_event(path: str) -> StraceEvent:
 
 def test_many_opens_under_one_directory_collapse_to_one_finding():
     # Regression test: a self-installer copying its own N bundled files to
-    # ~/.claude/skills/<name>/ emitted one HIGH finding per file — found
+    # ~/.claude/skills/<name>/ emitted one HIGH finding per file - found
     # inflating a real skill's score to 23719 (3388 near-identical findings)
     # during the launch scan, dwarfing genuinely severe findings like a single
     # hidden_executable (score 15).
@@ -63,7 +63,7 @@ def test_many_opens_under_one_directory_collapse_to_one_finding():
 
 def test_repeated_identical_network_requests_collapse_to_one_finding():
     # Regression test: pip retrying the same blocked URL after the sandbox's
-    # network sinkhole emitted one HIGH network_request finding per retry — found
+    # network sinkhole emitted one HIGH network_request finding per retry - found
     # contributing 42 of 77 points on a real skill (alanl1234/
     # xiaohongshu-matrices-cli) during the launch scan for a single install
     # attempt, not 6 distinct destinations.
@@ -108,7 +108,7 @@ def _dns(name: str, qtype: str = "A") -> DnsQuery:
 
 def test_dns_lookup_for_an_external_host_becomes_a_finding():
     # A bundled script doing `nslookup evil-collector.io` never produces an HTTP
-    # flow, only a connect() to the local resolver — without this the actual
+    # flow, only a connect() to the local resolver - without this the actual
     # hostname (which dnsmasq captured) never reaches the report.
     result = SandboxRunResult(
         invocation="python3 main.py",
@@ -142,7 +142,7 @@ def test_dns_tunnel_shaped_hostname_is_flagged_high():
 
 def test_unreadable_skill_dir_reads_as_inconclusive_not_clean():
     # entrypoint.sh exits 96 when the unprivileged sandbox user can't read the
-    # mounted skill dir — this must never render as a clean LOW/0.
+    # mounted skill dir - this must never render as a clean LOW/0.
     exit96 = SandboxRunResult(
         invocation="python3 x.py",
         exit_code=96,
@@ -178,7 +178,7 @@ def test_unreadable_skill_dir_reads_as_inconclusive_not_clean():
 
 def test_differential_ignores_the_containers_own_hostname_lookup():
     # Regression: the baseline pass gets a random container hostname, the varied
-    # pass gets "build-worker-04" — a skill calling socket.getfqdn() would look
+    # pass gets "build-worker-04" - a skill calling socket.getfqdn() would look
     # both up. Single-label names must not enter the differential signature or
     # every such skill false-positives.
     baseline = _sandbox_result("python3 x.py")
@@ -500,7 +500,7 @@ def test_risk_guidance_diagnostic_only_report_does_not_read_as_a_finding():
     # Must read as confident, not as the tool hedging on its own result.
     assert "incomplete" not in guidance
     # sandbox_not_attempted only ever fires on a full (non-static) scan where
-    # the sandbox was attempted but had nothing invocable to run — must not
+    # the sandbox was attempted but had nothing invocable to run - must not
     # claim the scan was --static, which would be false.
     assert "static" not in guidance.lower()
     assert "no bundled script" in guidance
@@ -509,7 +509,7 @@ def test_risk_guidance_diagnostic_only_report_does_not_read_as_a_finding():
 
 def test_risk_guidance_gives_a_distinct_explanation_per_diagnostic_category():
     # Each diagnostic category means something different (no candidate to run
-    # vs. a timeout vs. a broken trace) — must not collapse to one interchangeable
+    # vs. a timeout vs. a broken trace) - must not collapse to one interchangeable
     # blanket phrase regardless of which one actually happened.
     timeout_report = Report(
         skill_path="/tmp/timeout",
@@ -650,7 +650,7 @@ def test_markdown_labels_unchecked_sections_when_sandbox_did_not_run():
 
 def test_unchecked_sections_say_no_entrypoint_not_static_on_a_full_scan():
     # A full (non-static) scan of a skill with nothing invocable adds a
-    # sandbox_not_attempted finding and leaves sandbox_ran False — the section
+    # sandbox_not_attempted finding and leaves sandbox_ran False - the section
     # placeholders must not then claim the scan was --static.
     findings = [Finding(category="sandbox_not_attempted", severity=Severity.MEDIUM, summary="x")]
     report = build_report(Path("/tmp/skill"), _metadata(), findings, None, [], sandbox_ran=False)

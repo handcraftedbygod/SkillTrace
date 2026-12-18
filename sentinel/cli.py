@@ -74,11 +74,11 @@ FAIL_THRESHOLD_CHOICES = ["low", "medium", "high", "critical"]
 DEFAULT_HTML_REPORT = "skilltrace-report.html"
 
 # --static can genuinely finish scanning a small skill in single-digit
-# milliseconds — real per-file progress at that speed reads as a single
+# milliseconds - real per-file progress at that speed reads as a single
 # instant jump to 100% rather than motion. STATIC_ANIMATION_BUDGET_S is
 # spread evenly, in _run_scan, across every visible progress "tick" in the
 # scan (one per bundled file, or one for a file-less skill that would
-# otherwise flash straight to Done) — so the live table visibly fills over
+# otherwise flash straight to Done) - so the live table visibly fills over
 # ~2s of real scanning, ending exactly when the last skill finishes,
 # rather than a lump wait tacked on at the end.
 STATIC_ANIMATION_BUDGET_S = 2.0
@@ -213,9 +213,8 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     common = _common_flags_parser()
     parser = argparse.ArgumentParser(
         prog="skilltrace",
-        description="A behavioral scanner for agent skills (Claude, Cursor, Codex, Grok) — "
-        "sandboxes a skill and reports what it actually does, instead of trusting its "
-        "description.",
+        description="Checks agent skills for Claude, Cursor, Codex, and Grok by running them "
+        "and reporting what they actually do.",
         parents=[common],
         formatter_class=RichHelpFormatter,
     )
@@ -269,7 +268,7 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     report_format.add_argument(
         "--sarif",
         action="store_true",
-        help="Output SARIF 2.1.0 instead of Markdown — for GitHub code scanning / CI security dashboards "
+        help="Output SARIF 2.1.0 instead of Markdown - for GitHub code scanning / CI security dashboards "
         "(pair with github/codeql-action/upload-sarif, or the bundled action.yml)",
     )
     output.add_argument("-o", "--output", metavar="FILE", help="Write the report to FILE instead of stdout")
@@ -291,14 +290,14 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     advanced.add_argument(
         "--differential",
         action="store_true",
-        help="Re-run with a varied hostname/env and flag behavior that differs — a real "
+        help="Re-run with a varied hostname/env and flag behavior that differs - a real "
         "sandbox-evasion signal (opt-in, ~2x runtime)",
     )
     advanced.add_argument(
         "--compare-to",
         metavar="FILE",
         help="Diff findings against a prior JSON report (see --json/-o) and highlight what's "
-        "new since then — for periodic re-scanning of a previously-cleared skill (opt-in)",
+        "new since then - for periodic re-scanning of a previously-cleared skill (opt-in)",
     )
 
     return parser
@@ -308,7 +307,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     start_time = time.time()
     stderr_console = make_console(stderr=True, no_color=args.no_color)
 
-    # Checked once, up front — not per skill_dir in the loop below. A missing key
+    # Checked once, up front - not per skill_dir in the loop below. A missing key
     # is a one-time configuration problem; printing the same "set ANTHROPIC_API_KEY"
     # warning once per skill in a multi-hundred-skill collection scan would be noise
     # a user could easily miss, then wrongly assume --semantic-review actually ran.
@@ -323,7 +322,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="skilltrace-") as tmpdir:
         try:
             # For a git URL this is a real `git clone`, which can take several
-            # seconds with otherwise zero feedback — the same "silent wait"
+            # seconds with otherwise zero feedback - the same "silent wait"
             # problem the sandbox spinner solves, just earlier in the pipeline.
             with busy_status(stderr_console, "Resolving skill source...", quiet=args.quiet):
                 source_dir = resolve_skill_source(args.path_or_url, Path(tmpdir))
@@ -332,12 +331,12 @@ def _run_scan(args: argparse.Namespace) -> int:
             return 2
 
         # Most sources are a single skill (SKILL.md at source_dir's own root).
-        # Some are collections — one repo bundling many skills, each in its own
-        # subdirectory, with no root SKILL.md at all — see
+        # Some are collections - one repo bundling many skills, each in its own
+        # subdirectory, with no root SKILL.md at all - see
         # skillmd.discover_skill_directories.
         skill_dirs = discover_skill_directories(source_dir)
         # Zero anywhere in the tree usually means this isn't an agent skill at
-        # all (wrong path/URL, or an ordinary code repo) — worth a best-effort
+        # all (wrong path/URL, or an ordinary code repo) - worth a best-effort
         # static read of what's actually there rather than a hard stop, since
         # that's exactly the shape of "point SkillTrace at some repo to see if
         # it's safe to install" triage.
@@ -349,14 +348,14 @@ def _run_scan(args: argparse.Namespace) -> int:
         total = len(skill_dirs)
         total_files_scanned = 0
         # Deliberate pacing only makes sense where there's a live animation
-        # to smooth out in the first place — --quiet and non-terminal output
+        # to smooth out in the first place - --quiet and non-terminal output
         # have none, so there's nothing to gain from slowing the scan down.
         animate_static = args.no_sandbox and not args.quiet and stderr_console.is_terminal
         animation_time_s = 0.0
         last_file_time = time.time()
         # Discovered once upfront (not lazily per-skill in the loop below) so
         # a collection scan's progress table can show every row's real
-        # "done/total" — including still-Queued ones — from the very first
+        # "done/total" - including still-Queued ones - from the very first
         # frame, instead of totals only appearing once each skill starts.
         bundled_files_by_dir = {d: discover_bundled_files(d) for d in skill_dirs}
         # A file-less skill (pure prose, no bundled scripts) still counts as
@@ -418,7 +417,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 skill_label = metadata.name or skill_dir.name
                 bundled_files = bundled_files_by_dir[skill_dir]
 
-                # Only for collection scans (total > 1) — a single-skill scan doesn't
+                # Only for collection scans (total > 1) - a single-skill scan doesn't
                 # need progress noise, but scanning a repo with dozens or hundreds of
                 # skills with zero visibility into where it is was a real pain point
                 # while building this tool. --quiet suppresses this chatter but never
@@ -438,7 +437,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                         advance_file(filename)
 
                 # A collection scan's Live table already shows per-file progress in
-                # its own Progress column — Rich doesn't support two Live displays
+                # its own Progress column - Rich doesn't support two Live displays
                 # at once, so the standalone bar only renders for a single-skill scan.
                 with file_scan_progress(
                     stderr_console, len(bundled_files), quiet=args.quiet or progress is not None
@@ -456,7 +455,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                         Finding(
                             category="no_skill_md",
                             severity=Severity.MEDIUM,
-                            summary=f"No SKILL.md found anywhere under {skill_dir} — this doesn't look "
+                            summary=f"No SKILL.md found anywhere under {skill_dir} - this doesn't look "
                             "like an agent skill (Claude, Cursor, Codex, or Grok). Static checks still ran "
                             "against the raw directory contents, but there's no declared usage example "
                             "or metadata to sandbox-run or evaluate against.",
@@ -482,7 +481,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 sandbox_results = None
                 if not args.no_sandbox:
                     # run_skill_in_sandbox() below also calls ensure_docker_available()
-                    # itself (it's a public function other callers may use directly) —
+                    # itself (it's a public function other callers may use directly) - 
                     # this call exists only to fail fast with a distinct exit code
                     # before doing any candidate-building work, not to avoid the
                     # (cheap, subprocess-level) check that follows.
@@ -494,7 +493,7 @@ def _run_scan(args: argparse.Namespace) -> int:
 
                     if not candidates:
                         # A pure-prose skill (no bundled scripts, no --invoke, no
-                        # SKILL.md usage examples) has nothing for the sandbox to run —
+                        # SKILL.md usage examples) has nothing for the sandbox to run - 
                         # exactly the attack shape this project's own threat model
                         # names first. Without this, the report renders identically to
                         # a genuinely clean sandboxed run; static heuristics still ran
@@ -504,7 +503,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                                 category="sandbox_not_attempted",
                                 severity=Severity.MEDIUM,
                                 summary="No invocable candidate found (no bundled script, --invoke flag, or "
-                                "SKILL.md usage example) — the sandbox never ran, so dynamic behavior was not "
+                                "SKILL.md usage example) - the sandbox never ran, so dynamic behavior was not "
                                 "observed; only the static pass applies to this result",
                                 source="sandbox",
                             )
@@ -594,7 +593,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         else:
             # Not print(): a scanned skill's own description/findings can contain
             # arbitrary Unicode (em dashes, non-English text, ...), and the console's
-            # default encoding (e.g. cp1252 on Windows) can't represent all of it —
+            # default encoding (e.g. cp1252 on Windows) can't represent all of it - 
             # print() would crash the whole scan over the skill's own text content.
             output = render_markdown_multi(reports)
             sys.stdout.buffer.write(output.encode("utf-8", errors="replace"))
@@ -604,7 +603,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     # control over one output for scripting, this gives every format as a
     # standing artifact without needing to remember a flag (mirrors medusa's
     # .medusa/reports/ convention). A write failure (read-only CWD in some CI
-    # setups) is a warning, not a scan failure — the real result above already
+    # setups) is a warning, not a scan failure - the real result above already
     # printed successfully.
     try:
         reports_dir = Path(".skilltrace") / "reports"
@@ -642,7 +641,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             if prior is None:
                 label = report.skill_name or report.skill_path
                 stderr_console.print(
-                    f"{label}: no prior scan found in {args.compare_to} — nothing to compare.", style="dim"
+                    f"{label}: no prior scan found in {args.compare_to} - nothing to compare.", style="dim"
                 )
                 continue
             print_comparison(stderr_console, report, compare_to_prior(report, prior))
@@ -656,7 +655,7 @@ def _run_scan(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     # Windows picks the console's ambient codepage (often cp1252) for stdout/stderr
-    # regardless of the source file's own UTF-8 encoding — an em-dash then encodes
+    # regardless of the source file's own UTF-8 encoding - an em-dash then encodes
     # as a single cp1252 byte that's invalid UTF-8, rendering as mojibake on any
     # UTF-8 terminal. Force UTF-8 so output is correct independent of the caller's
     # environment. errors="replace" (not the reconfigure default of "strict") keeps
@@ -668,7 +667,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
     # -h/--help exits during parser.parse_args() below, before args.no_color
-    # exists — a raw argv pre-scan is the only way to make --no-color affect
+    # exists - a raw argv pre-scan is the only way to make --no-color affect
     # --help output too. Always (re)assigned, not just when --no-color is
     # present: RichHelpFormatter.console is a class attribute, so leaving a
     # prior no-color override in place would leak into later main() calls in
