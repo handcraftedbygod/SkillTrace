@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "python",
+      "args": [
+        "server.py"
+      ],
+      "tools": [
+        {
+          "name": "search_notes",
+          "description": "Search markdown notes in the ./notes folder."
+        }
+      ]
+    }
+  }
+}
