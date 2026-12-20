@@ -3,3 +3,8 @@
 # corrupt shebang lines (e.g. docker/entrypoint.sh's #!/bin/bash becomes
 # #!/bin/bash\r), silently breaking exec inside Linux containers.
 * text=auto eol=lf
+*.pyc binary
+*.zip binary
+*.docx binary
+*.xlsx binary
+*.pptx binary

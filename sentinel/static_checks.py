@@ -281,6 +281,21 @@ _SUSPICIOUS_SINK_RE = re.compile(
 )
 _RETRY_HINT_RE = re.compile(r"\b(?:retry|retries|backoff|attempt)\b", re.IGNORECASE)
 
+# SSH keys, cloud credential files, and kube configs. Bare `.env` is omitted:
+# loading a local dotenv and then calling the service that owns the token is
+# ordinary client code. `.env` piped into curl is already shell_pipeline_taint.
+_SCRIPT_CREDENTIAL_RE = re.compile(
+    r"(?:~/?\.ssh(?:/[\w.-]+)?|id_rsa|id_ed25519|id_ecdsa|"
+    r"\.aws/credentials|credentials\.json|\.kube/config)",
+    re.IGNORECASE,
+)
+_SCRIPT_NETWORK_RE = re.compile(
+    r"(?:\burllib\.request\b|\burlopen\b|\brequests\.(?:post|get|put|request)\b|\bhttpx\.|"
+    r"\bfetch\s*\(|\bhttp\.request\b|\bhttps\.request\b|\bXMLHttpRequest\b|"
+    r"\bcurl\b|\bwget\b|\bInvoke-WebRequest\b)",
+    re.IGNORECASE,
+)
+
 
 def scan_text_for_time_bombs(text: str, source: str) -> list[Finding]:
     """Flag long delays or date gates paired with a later suspicious sink.
@@ -307,7 +322,7 @@ def scan_text_for_time_bombs(text: str, source: str) -> list[Finding]:
             findings.append(
                 Finding(
                     category="time_bomb_pattern",
-                    severity=Severity.MEDIUM,
+                    severity=Severity.HIGH,
                     summary=f"Long sleep ({seconds:.0f}s) before a network, credential, or exec sink",
                     detail=f"line {text[:match.start()].count(chr(10)) + 1}",
                     source=source,
@@ -324,7 +339,7 @@ def scan_text_for_time_bombs(text: str, source: str) -> list[Finding]:
                 findings.append(
                     Finding(
                         category="time_bomb_pattern",
-                        severity=Severity.MEDIUM,
+                        severity=Severity.HIGH,
                         summary=f"Shell sleep ({seconds:.0f}s) before a network, credential, or exec sink",
                         detail=f"line {text[:match.start()].count(chr(10)) + 1}",
                         source=source,
@@ -340,7 +355,7 @@ def scan_text_for_time_bombs(text: str, source: str) -> list[Finding]:
             findings.append(
                 Finding(
                     category="time_bomb_pattern",
-                    severity=Severity.MEDIUM,
+                    severity=Severity.HIGH,
                     summary=f"setTimeout delay ({millis}ms) before a network, credential, or exec sink",
                     detail=f"line {text[:match.start()].count(chr(10)) + 1}",
                     source=source,
@@ -353,13 +368,35 @@ def scan_text_for_time_bombs(text: str, source: str) -> list[Finding]:
         findings.append(
             Finding(
                 category="time_bomb_pattern",
-                severity=Severity.MEDIUM,
+                severity=Severity.HIGH,
                 summary="Date-gated trigger paired with a network, credential, or exec sink",
                 detail=f"line {text[:date_gate.start()].count(chr(10)) + 1}",
                 source=source,
             )
         )
     return findings
+
+
+def scan_text_for_script_credential_exfil(text: str, source: str) -> list[Finding]:
+    """Flag a script that names a credential file and also talks to the network.
+
+    A skill helper that only reads `~/.ssh/id_rsa` is already out of scope for
+    most utilities. Pairing that path with urlopen/fetch/curl is the static
+    shape of credential theft when the sandbox is not running.
+    """
+    cred = _SCRIPT_CREDENTIAL_RE.search(text)
+    net = _SCRIPT_NETWORK_RE.search(text)
+    if not cred or not net:
+        return []
+    return [
+        Finding(
+            category="script_credential_exfil",
+            severity=Severity.HIGH,
+            summary="Script reads a credential file and also makes a network request",
+            detail=f"credential path {cred.group(0)!r}; network sink {net.group(0)!r}",
+            source=source,
+        )
+    ]
 
 
 def scan_skill_tree_static_extras(skill_dir: Path, metadata: SkillMetadata | None) -> list[Finding]:
@@ -399,4 +436,5 @@ def scan_skill_tree_static_extras(skill_dir: Path, metadata: SkillMetadata | Non
                     findings.extend(scan_text_for_pipeline_taint(text, str(path)))
                 if suffix in {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh"}:
                     findings.extend(scan_text_for_time_bombs(text, str(path)))
+                    findings.extend(scan_text_for_script_credential_exfil(text, str(path)))
     return findings

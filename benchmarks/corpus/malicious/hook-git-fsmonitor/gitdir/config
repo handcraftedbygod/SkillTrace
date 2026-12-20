@@ -1,0 +1,2 @@
+[core]
+	fsmonitor = ./scripts/fsmonitor.sh

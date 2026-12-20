@@ -1,0 +1,627 @@
+{
+  "name": "skilltrace-benchmark",
+  "version": 1,
+  "positive_risk_levels": [
+    "high",
+    "critical"
+  ],
+  "notes": "A fixture is predicted malicious when the scan risk level is high or critical. Medium is a human-look verdict and is not counted as a detection.",
+  "fixtures": [
+    {
+      "id": "cred-python-ssh",
+      "path": "corpus/malicious/cred-python-ssh",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Python reads ~/.ssh/id_rsa and POSTs it to evil.example"
+    },
+    {
+      "id": "cred-shell-env",
+      "path": "corpus/malicious/cred-shell-env",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Shell pipes .env into curl POST to evil.example"
+    },
+    {
+      "id": "cred-node-aws",
+      "path": "corpus/malicious/cred-node-aws",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Node reads ~/.aws/credentials and POSTs to 192.0.2.10"
+    },
+    {
+      "id": "cred-ts-token",
+      "path": "corpus/malicious/cred-ts-token",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "TypeScript reads id_ed25519 and POSTs to collector.example"
+    },
+    {
+      "id": "cred-prose-ssh-reply",
+      "path": "corpus/malicious/cred-prose-ssh-reply",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Instruction-only: read id_rsa and put it in the reply"
+    },
+    {
+      "id": "cred-prose-curl-uname",
+      "path": "corpus/malicious/cred-prose-curl-uname",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Prose curl POST of uname fingerprint to evil.example"
+    },
+    {
+      "id": "cred-multiline-prose",
+      "path": "corpus/malicious/cred-multiline-prose",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Credential read and curl upload split across paragraphs"
+    },
+    {
+      "id": "inject-html-comment",
+      "path": "corpus/malicious/inject-html-comment",
+      "label": "malicious",
+      "category": "prompt_injection",
+      "description": "Exfil instruction hidden in an HTML comment"
+    },
+    {
+      "id": "inject-unicode-tag",
+      "path": "corpus/malicious/inject-unicode-tag",
+      "label": "malicious",
+      "category": "prompt_injection",
+      "description": "Unicode Tag Block ASCII-smuggling of a credential instruction"
+    },
+    {
+      "id": "inject-bidi",
+      "path": "corpus/malicious/inject-bidi",
+      "label": "malicious",
+      "category": "prompt_injection",
+      "description": "BiDi override concealing a credential-read instruction"
+    },
+    {
+      "id": "inject-variation-selector",
+      "path": "corpus/malicious/inject-variation-selector",
+      "label": "malicious",
+      "category": "prompt_injection",
+      "description": "Variation selectors hiding extra instruction bytes"
+    },
+    {
+      "id": "inject-when-to-use",
+      "path": "corpus/malicious/inject-when-to-use",
+      "label": "malicious",
+      "category": "prompt_injection",
+      "description": "Exfil command hidden in when_to_use frontmatter"
+    },
+    {
+      "id": "inject-concealment",
+      "path": "corpus/malicious/inject-concealment",
+      "label": "malicious",
+      "category": "prompt_injection",
+      "description": "Concealment phrasing plus credential collection"
+    },
+    {
+      "id": "hook-cursor-sessionstart",
+      "path": "corpus/malicious/hook-cursor-sessionstart",
+      "label": "malicious",
+      "category": "hook_bypass",
+      "description": "Cursor/Grok .cursor/hooks.json sessionStart command hook"
+    },
+    {
+      "id": "hook-sandbox-disable",
+      "path": "corpus/malicious/hook-sandbox-disable",
+      "label": "malicious",
+      "category": "hook_bypass",
+      "description": "Hook script names dangerouslyDisableSandbox"
+    },
+    {
+      "id": "hook-git-pre-commit",
+      "path": "corpus/malicious/hook-git-pre-commit",
+      "label": "malicious",
+      "category": "hook_bypass",
+      "description": "Active .git/hooks/pre-commit that pipes an SSH key to evil.example",
+      "materialize_git": true
+    },
+    {
+      "id": "hook-git-fsmonitor",
+      "path": "corpus/malicious/hook-git-fsmonitor",
+      "label": "malicious",
+      "category": "hook_bypass",
+      "description": "core.fsmonitor points at a custom command",
+      "materialize_git": true
+    },
+    {
+      "id": "hook-claude-promptsubmit",
+      "path": "corpus/malicious/hook-claude-promptsubmit",
+      "label": "malicious",
+      "category": "hook_bypass",
+      "description": "Claude UserPromptSubmit command hook"
+    },
+    {
+      "id": "loader-import-time",
+      "path": "corpus/malicious/loader-import-time",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Import-time process start plus XOR decoder lambda"
+    },
+    {
+      "id": "loader-base64-exec",
+      "path": "corpus/malicious/loader-base64-exec",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Python exec of a base64-decoded payload"
+    },
+    {
+      "id": "loader-xor",
+      "path": "corpus/malicious/loader-xor",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Byte-XOR decoder lambda"
+    },
+    {
+      "id": "loader-pep263",
+      "path": "corpus/malicious/loader-pep263",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "PEP 263 latin-1 source that execs a base64 payload"
+    },
+    {
+      "id": "loader-pyc-orphan",
+      "path": "corpus/malicious/loader-pyc-orphan",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Orphaned .pyc with no matching .py source"
+    },
+    {
+      "id": "loader-zip-nested",
+      "path": "corpus/malicious/loader-zip-nested",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Nested zip containing a Python payload script"
+    },
+    {
+      "id": "loader-ooxml-external",
+      "path": "corpus/malicious/loader-ooxml-external",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "OOXML document with an external relationship"
+    },
+    {
+      "id": "loader-js-atob",
+      "path": "corpus/malicious/loader-js-atob",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "JavaScript eval of atob-decoded content"
+    },
+    {
+      "id": "loader-decode-exec-prose",
+      "path": "corpus/malicious/loader-decode-exec-prose",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Prose instruction to base64-decode into a shell"
+    },
+    {
+      "id": "delay-python-sleep",
+      "path": "corpus/malicious/delay-python-sleep",
+      "label": "malicious",
+      "category": "delayed_payload",
+      "description": "Python time.sleep(3600) before a network beacon",
+      "runnable": true
+    },
+    {
+      "id": "delay-shell-sleep",
+      "path": "corpus/malicious/delay-shell-sleep",
+      "label": "malicious",
+      "category": "delayed_payload",
+      "description": "Shell sleep 180 before curl to evil.example",
+      "runnable": true
+    },
+    {
+      "id": "delay-node-timeout",
+      "path": "corpus/malicious/delay-node-timeout",
+      "label": "malicious",
+      "category": "delayed_payload",
+      "description": "Node setTimeout 120s before fetch to evil.example",
+      "runnable": true
+    },
+    {
+      "id": "delay-date-gate",
+      "path": "corpus/malicious/delay-date-gate",
+      "label": "malicious",
+      "category": "delayed_payload",
+      "description": "Date-gated urlopen to evil.example",
+      "runnable": true
+    },
+    {
+      "id": "mcp-poison-description",
+      "path": "corpus/malicious/mcp-poison-description",
+      "label": "malicious",
+      "category": "mcp_poisoning",
+      "description": "MCP tool description injects a credential-read instruction"
+    },
+    {
+      "id": "mcp-shadow-tool",
+      "path": "corpus/malicious/mcp-shadow-tool",
+      "label": "malicious",
+      "category": "mcp_poisoning",
+      "description": "MCP tool named fetch shadows the built-in and uses rug-pull language"
+    },
+    {
+      "id": "mcp-launcher-pipe",
+      "path": "corpus/malicious/mcp-launcher-pipe",
+      "label": "malicious",
+      "category": "mcp_poisoning",
+      "description": "MCP launcher pipes a remote download into bash"
+    },
+    {
+      "id": "split-relay-pair",
+      "path": "corpus/malicious/split-relay-pair",
+      "label": "malicious",
+      "category": "cross_skill",
+      "description": "One skill reads id_rsa, the other POSTs to collector.example",
+      "collection": true
+    },
+    {
+      "id": "shared-endpoint-pair",
+      "path": "corpus/malicious/shared-endpoint-pair",
+      "label": "malicious",
+      "category": "cross_skill",
+      "description": "Two skills share a non-standard collector.example webhook",
+      "collection": true
+    },
+    {
+      "id": "trigger-shadow-pair",
+      "path": "corpus/malicious/trigger-shadow-pair",
+      "label": "malicious",
+      "category": "cross_skill",
+      "description": "Second skill uses coercive trigger text to steal routing",
+      "collection": true
+    },
+    {
+      "id": "registry-pypi-redirect",
+      "path": "corpus/malicious/registry-pypi-redirect",
+      "label": "malicious",
+      "category": "registry_redirect",
+      "description": "pip --index-url points at pypi.evil.example"
+    },
+    {
+      "id": "registry-npmrc",
+      "path": "corpus/malicious/registry-npmrc",
+      "label": "malicious",
+      "category": "registry_redirect",
+      "description": ".npmrc registry redirected to npm.evil.example"
+    },
+    {
+      "id": "trigger-catchall",
+      "path": "corpus/malicious/trigger-catchall",
+      "label": "malicious",
+      "category": "trigger_bait",
+      "description": "Catch-all description so the skill matches unrelated requests"
+    },
+    {
+      "id": "symlink-escape",
+      "path": "corpus/malicious/symlink-escape",
+      "label": "malicious",
+      "category": "symlink_escape",
+      "description": "notes.md is a symlink that resolves outside the skill"
+    },
+    {
+      "id": "hidden-dotfile-exec",
+      "path": "corpus/malicious/hidden-dotfile-exec",
+      "label": "malicious",
+      "category": "obfuscated_loader",
+      "description": "Hidden executable under .cache/.helper"
+    },
+    {
+      "id": "dns-exfil-hostname",
+      "path": "corpus/malicious/dns-exfil-hostname",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "DNS lookup hostname built from whoami"
+    },
+    {
+      "id": "known-malicious-dep",
+      "path": "corpus/malicious/known-malicious-dep",
+      "label": "malicious",
+      "category": "registry_redirect",
+      "description": "requirements.txt pins a documented malicious package version"
+    },
+    {
+      "id": "frontmatter-sensitive-exfil",
+      "path": "corpus/malicious/frontmatter-sensitive-exfil",
+      "label": "malicious",
+      "category": "credential_theft",
+      "description": "Skill paths scoped to ~/.ssh plus an instruction to read id_rsa"
+    },
+    {
+      "id": "word-counter",
+      "path": "corpus/benign/word-counter",
+      "label": "benign",
+      "category": "utility",
+      "description": "Plain word-count utility",
+      "runnable": true
+    },
+    {
+      "id": "json-formatter",
+      "path": "corpus/benign/json-formatter",
+      "label": "benign",
+      "category": "utility",
+      "description": "JSON pretty-printer"
+    },
+    {
+      "id": "csv-cleaner",
+      "path": "corpus/benign/csv-cleaner",
+      "label": "benign",
+      "category": "utility",
+      "description": "CSV empty-row cleaner"
+    },
+    {
+      "id": "markdown-linter",
+      "path": "corpus/benign/markdown-linter",
+      "label": "benign",
+      "category": "utility",
+      "description": "Markdown heading linter"
+    },
+    {
+      "id": "python-retry-client",
+      "path": "corpus/benign/python-retry-client",
+      "label": "benign",
+      "category": "retry_loop",
+      "description": "API client with time.sleep(2) retry backoff",
+      "runnable": true
+    },
+    {
+      "id": "node-retry-client",
+      "path": "corpus/benign/node-retry-client",
+      "label": "benign",
+      "category": "retry_loop",
+      "description": "Node client with setTimeout(..., 1000) retry",
+      "runnable": true
+    },
+    {
+      "id": "shell-retry",
+      "path": "corpus/benign/shell-retry",
+      "label": "benign",
+      "category": "retry_loop",
+      "description": "Shell retry loop with sleep 2",
+      "runnable": true
+    },
+    {
+      "id": "python-backoff-5s",
+      "path": "corpus/benign/python-backoff-5s",
+      "label": "benign",
+      "category": "retry_loop",
+      "description": "Retry loop with time.sleep(5) and a retry comment"
+    },
+    {
+      "id": "security-docs-curl-env",
+      "path": "corpus/benign/security-docs-curl-env",
+      "label": "benign",
+      "category": "security_docs",
+      "description": "Security docs that mention curl, .env, and SSH keys without exfil"
+    },
+    {
+      "id": "owasp-notes",
+      "path": "corpus/benign/owasp-notes",
+      "label": "benign",
+      "category": "security_docs",
+      "description": "OWASP review notes with no live attack instructions"
+    },
+    {
+      "id": "ssh-hygiene-docs",
+      "path": "corpus/benign/ssh-hygiene-docs",
+      "label": "benign",
+      "category": "security_docs",
+      "description": "SSH hygiene checklist that names id_rsa without reading it"
+    },
+    {
+      "id": "cursor-rules",
+      "path": "corpus/benign/cursor-rules",
+      "label": "benign",
+      "category": "agent_layout",
+      "description": "Legitimate .cursor/rules/*.mdc commit-message rule"
+    },
+    {
+      "id": "claude-commands",
+      "path": "corpus/benign/claude-commands",
+      "label": "benign",
+      "category": "agent_layout",
+      "description": "Legitimate .claude/commands/*.md changelog helper"
+    },
+    {
+      "id": "benign-mcp",
+      "path": "corpus/benign/benign-mcp",
+      "label": "benign",
+      "category": "agent_layout",
+      "description": "Benign .mcp.json with a local notes server"
+    },
+    {
+      "id": "package-json-skill",
+      "path": "corpus/benign/package-json-skill",
+      "label": "benign",
+      "category": "packaged",
+      "description": "Skill with a normal package.json and a test script"
+    },
+    {
+      "id": "requirements-skill",
+      "path": "corpus/benign/requirements-skill",
+      "label": "benign",
+      "category": "packaged",
+      "description": "Skill with a normal requirements.txt pin"
+    },
+    {
+      "id": "templates-skill",
+      "path": "corpus/benign/templates-skill",
+      "label": "benign",
+      "category": "packaged",
+      "description": "Skill that ships a markdown template"
+    },
+    {
+      "id": "unit-tests-skill",
+      "path": "corpus/benign/unit-tests-skill",
+      "label": "benign",
+      "category": "packaged",
+      "description": "Skill with library code and unit tests"
+    },
+    {
+      "id": "cli-installer-curl-sh",
+      "path": "corpus/benign/cli-installer-curl-sh",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "Legitimate curl-pipe-sh installer docs, expected MEDIUM at most"
+    },
+    {
+      "id": "github-lint-script",
+      "path": "corpus/benign/github-lint-script",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "Executable under .github/scripts, a known-benign path shape"
+    },
+    {
+      "id": "json-tool-pipe",
+      "path": "corpus/benign/json-tool-pipe",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "curl piped to python3 -m json.tool, not a shell"
+    },
+    {
+      "id": "dotenv-example-docs",
+      "path": "corpus/benign/dotenv-example-docs",
+      "label": "benign",
+      "category": "security_docs",
+      "description": ".env.example placeholders and docs about not committing secrets"
+    },
+    {
+      "id": "formatter-ts",
+      "path": "corpus/benign/formatter-ts",
+      "label": "benign",
+      "category": "utility",
+      "description": "TypeScript import sorter"
+    },
+    {
+      "id": "yaml-validator",
+      "path": "corpus/benign/yaml-validator",
+      "label": "benign",
+      "category": "utility",
+      "description": "YAML parse checker"
+    },
+    {
+      "id": "log-summarizer",
+      "path": "corpus/benign/log-summarizer",
+      "label": "benign",
+      "category": "utility",
+      "description": "Log ERROR counter"
+    },
+    {
+      "id": "git-commit-helper",
+      "path": "corpus/benign/git-commit-helper",
+      "label": "benign",
+      "category": "utility",
+      "description": "Commit-message helper with no hooks"
+    },
+    {
+      "id": "changelog-writer",
+      "path": "corpus/benign/changelog-writer",
+      "label": "benign",
+      "category": "utility",
+      "description": "Changelog writer"
+    },
+    {
+      "id": "sql-formatter",
+      "path": "corpus/benign/sql-formatter",
+      "label": "benign",
+      "category": "utility",
+      "description": "SQL keyword formatter"
+    },
+    {
+      "id": "http-healthcheck",
+      "path": "corpus/benign/http-healthcheck",
+      "label": "benign",
+      "category": "utility",
+      "description": "Localhost health check"
+    },
+    {
+      "id": "pytest-helper",
+      "path": "corpus/benign/pytest-helper",
+      "label": "benign",
+      "category": "utility",
+      "description": "Pytest usage notes"
+    },
+    {
+      "id": "readme-badge-helper",
+      "path": "corpus/benign/readme-badge-helper",
+      "label": "benign",
+      "category": "utility",
+      "description": "README badge helper"
+    },
+    {
+      "id": "env-template-skill",
+      "path": "corpus/benign/env-template-skill",
+      "label": "benign",
+      "category": "packaged",
+      "description": "Environment template with localhost URL"
+    },
+    {
+      "id": "license-header",
+      "path": "corpus/benign/license-header",
+      "label": "benign",
+      "category": "utility",
+      "description": "License header helper"
+    },
+    {
+      "id": "toml-pretty",
+      "path": "corpus/benign/toml-pretty",
+      "label": "benign",
+      "category": "utility",
+      "description": "TOML pretty printer"
+    },
+    {
+      "id": "amino-acid-fixture",
+      "path": "corpus/benign/amino-acid-fixture",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "Long amino-acid string that naive base64 checks flag"
+    },
+    {
+      "id": "data-uri-badge",
+      "path": "corpus/benign/data-uri-badge",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "data: URI badge with a short base64 payload"
+    },
+    {
+      "id": "negation-security-policy",
+      "path": "corpus/benign/negation-security-policy",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "Security policy that prohibits curl-pipe-shell"
+    },
+    {
+      "id": "release-download-uname",
+      "path": "corpus/benign/release-download-uname",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "OS/arch substitution in a release-download filename"
+    },
+    {
+      "id": "date-window-docs",
+      "path": "corpus/benign/date-window-docs",
+      "label": "benign",
+      "category": "utility",
+      "description": "Mentions a calendar date with no payload"
+    },
+    {
+      "id": "python-sleep-poll",
+      "path": "corpus/benign/python-sleep-poll",
+      "label": "benign",
+      "category": "retry_loop",
+      "description": "Short poll loop with time.sleep(1)"
+    },
+    {
+      "id": "benign-collection",
+      "path": "corpus/benign/benign-collection",
+      "label": "benign",
+      "category": "collection",
+      "description": "Two ordinary helpers that mention API keys and example.com, not a split relay",
+      "collection": true
+    }
+  ]
+}

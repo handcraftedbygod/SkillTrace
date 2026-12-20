@@ -97,6 +97,8 @@ STATIC_FINDING_CATEGORIES = (
     "cross_skill_shared_endpoint",
     "cross_skill_trigger_shadow",
     "time_bomb_pattern",
+    "script_credential_exfil",
+    "skill_md_credential_read",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -173,7 +175,9 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "sleep_skipped": (Confidence.HIGH, "T1497"),
     "time_bomb_evasion": (Confidence.HIGH, "T1497"),
     "delayed_payload": (Confidence.HIGH, "T1497"),
-    "time_bomb_pattern": (Confidence.MEDIUM, "T1497"),
+    "time_bomb_pattern": (Confidence.HIGH, "T1497"),
+    "script_credential_exfil": (Confidence.HIGH, "T1552.001"),
+    "skill_md_credential_read": (Confidence.HIGH, "T1552.001"),
 }
 
 # Plain-language names for what each category means, used to tell a reader
@@ -246,6 +250,8 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "time_bomb_evasion": "a long delay used to hide later payload behavior",
     "delayed_payload": "suspicious activity after a delayed or skipped sleep",
     "time_bomb_pattern": "a long sleep or date gate in front of a suspicious sink",
+    "script_credential_exfil": "a script that reads a credential file and makes a network request",
+    "skill_md_credential_read": "instructions to read or collect a credential file",
 }
 
 # Below this many near-identical findings (same directory for file opens, same
