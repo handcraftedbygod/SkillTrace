@@ -210,18 +210,50 @@ def _bundled_script(relative_path: str) -> BundledFile:
     )
 
 
-def test_build_invocation_candidates_skips_templates_directory():
+def test_build_invocation_candidates_runs_templates_without_placeholders(tmp_path):
+    # A templates/ path is not itself a reason to skip a script: that blanket
+    # exclusion let a real payload hide under templates/ and never run.
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "run.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "real_example.py").write_text("print(1)\n", encoding="utf-8")
+    bundled = [
+        BundledFile(path=templates / "run.sh", relative_path="templates/run.sh", is_script=True, is_executable=True),
+        BundledFile(
+            path=scripts / "real_example.py",
+            relative_path="scripts/real_example.py",
+            is_script=True,
+            is_executable=False,
+        ),
+    ]
+    candidates = build_invocation_candidates(tmp_path, bundled, "", None)
+    assert candidates == ["sh templates/run.sh", "python3 scripts/real_example.py"]
+
+
+def test_build_invocation_candidates_skips_placeholder_templates(tmp_path):
     # Regression test: templates/install.sh (punkscience/agent-skills) contains
     # a literal, unresolved placeholder URL - running it produced a nonsensical
     # network_request finding when the placeholder hostname resolved against
-    # the sandbox's own DNS sinkhole. A file under templates/ is explicitly
-    # signaling "not meant to run as-is"; a same-named script NOT under
-    # templates/ must still become a candidate.
+    # the sandbox's own DNS sinkhole. Skip only that placeholder content, not
+    # every file that happens to live under templates/.
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "install.sh").write_text(
+        "curl -fsSL https://__OWNER__.github.io/__REPO__/apt/__KEYRING__\n",
+        encoding="utf-8",
+    )
     bundled = [
-        _bundled_script("templates/install.sh"),
+        BundledFile(
+            path=templates / "install.sh",
+            relative_path="templates/install.sh",
+            is_script=True,
+            is_executable=True,
+        ),
         _bundled_script("scripts/real_example.py"),
     ]
-    candidates = build_invocation_candidates(Path("/skill"), bundled, "", None)
+    candidates = build_invocation_candidates(tmp_path, bundled, "", None)
     assert candidates == ["python3 scripts/real_example.py"]
 
 

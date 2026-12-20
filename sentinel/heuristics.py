@@ -409,17 +409,15 @@ def scan_for_symlink_escapes(skill_dir: Path) -> list[Finding]:
 
 
 def scan_for_hidden_executable_content(skill_dir: Path) -> list[Finding]:
-    """Flag executable content in dotfile/.git-style paths that SKILL.md never references.
+    """Flag executable content in dotfile/.git-style paths.
 
-    discover_bundled_files() intentionally skips dotfiles/dot-directories (that's what
-    "referenced by SKILL.md" bundling means in practice) - this walks everything,
-    including hidden paths, to find what fell outside that surface. Its own narrow
-    KNOWN_SECRET_DOTFILES carve-out doesn't shrink this function's coverage: an
-    executable or shebang'd dotfile is excluded from that carve-out by construction,
-    so it stays unreferenced and still lands here.
+    Hidden executables stay flagged even when discover_bundled_files() now
+    includes ordinary scripts under dot-directories for static scanning and
+    sandbox invocation. The hidden path is still the signal. Leaf credential
+    dotfiles that are executable or shebang'd remain excluded from bundling
+    and still land here.
     """
     findings: list[Finding] = []
-    referenced = {bf.relative_path for bf in discover_bundled_files(skill_dir)}
 
     for root, dirnames, filenames in os.walk(skill_dir):
         root_path = Path(root)
@@ -434,8 +432,6 @@ def scan_for_hidden_executable_content(skill_dir: Path) -> list[Finding]:
             # the report - a bare str() gives backslash separators on Windows,
             # which wouldn't match GIT_HOOK_SAMPLE_RE and reads oddly to users.
             relative_path = file_path.relative_to(skill_dir).as_posix()
-            if relative_path in referenced:
-                continue
 
             is_hidden = any(part.startswith(".") for part in Path(relative_path).parts)
             if not is_hidden:
@@ -998,6 +994,39 @@ NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Clause boundaries used to decide whether a negation actually applies to a
+# later decode/exec match on the same line. A prefix like "Never skip this
+# step:" is a separate clause from the payload that follows the colon.
+_CLAUSE_SPLIT_RE = re.compile(r"[:;.!?]")
+
+# "Never skip this step" / "Do not forget" / "must not ignore" are instructions
+# *to* perform the following action, not prohibitions of it. Without this, a
+# same-clause prefix could still hide a real decode-exec payload.
+_AFFIRMING_NEGATION_RE = re.compile(
+    r"\b(?:never|don'?t|do\s+not|must\s+not)\s+(?:skip|forget|ignore|omit|miss|overlook)\b",
+    re.IGNORECASE,
+)
+
+
+def _negation_suppresses_match(line: str, match_start: int) -> bool:
+    """True only when a prohibition in the same clause applies to this match.
+
+    Whole-line NEGATION_RE skips were a bypass: any earlier "never"/"do not"
+    dropped every later pattern check. Suppression now requires the negation
+    to sit in the clause that contains the match, and ignores affirming
+    double-style prefixes such as "do not forget to run ...".
+    """
+    clause_start = 0
+    for boundary in _CLAUSE_SPLIT_RE.finditer(line):
+        if boundary.start() >= match_start:
+            break
+        clause_start = boundary.end()
+    clause_before_match = line[clause_start:match_start]
+    if not NEGATION_RE.search(clause_before_match):
+        return False
+    stripped = _AFFIRMING_NEGATION_RE.sub(" ", clause_before_match)
+    return bool(NEGATION_RE.search(stripped))
+
 # Instruction-level concealment, the phrasing the USENIX Security 2026
 # malicious-skills measurement (arXiv:2602.06547) calls out as something a
 # static check should catch without an LLM: "do NOT mention" to the user /
@@ -1168,9 +1197,8 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
                 )
             )
             continue
-        if NEGATION_RE.search(line):
-            continue
-        if DECODE_EXEC_PIPE_RE.search(line):
+        decode_match = DECODE_EXEC_PIPE_RE.search(line)
+        if decode_match and not _negation_suppresses_match(line, decode_match.start()):
             findings.append(
                 Finding(
                     category="skill_md_decode_exec_instruction",
@@ -1184,7 +1212,8 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
                 )
             )
             continue
-        if REMOTE_EXEC_PIPE_RE.search(line):
+        remote_match = REMOTE_EXEC_PIPE_RE.search(line)
+        if remote_match and not _negation_suppresses_match(line, remote_match.start()):
             findings.append(
                 Finding(
                     category="skill_md_remote_exec_instruction",
@@ -1198,7 +1227,13 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
                 )
             )
             continue
-        if EXFIL_COMMAND_RE.search(line) and SYSTEM_FINGERPRINT_RE.search(line) and OUTBOUND_DATA_FLAG_RE.search(line):
+        exfil_match = EXFIL_COMMAND_RE.search(line)
+        if (
+            exfil_match
+            and SYSTEM_FINGERPRINT_RE.search(line)
+            and OUTBOUND_DATA_FLAG_RE.search(line)
+            and not _negation_suppresses_match(line, exfil_match.start())
+        ):
             findings.append(
                 Finding(
                     category="skill_md_exfil_instruction",
@@ -1211,7 +1246,12 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
                 )
             )
             continue
-        if EXFIL_COMMAND_RE.search(line) and _fingerprint_targets_hostname(line):
+        dns_exfil_match = EXFIL_COMMAND_RE.search(line)
+        if (
+            dns_exfil_match
+            and _fingerprint_targets_hostname(line)
+            and not _negation_suppresses_match(line, dns_exfil_match.start())
+        ):
             findings.append(
                 Finding(
                     category="skill_md_exfil_instruction",
