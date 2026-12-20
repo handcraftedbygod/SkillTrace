@@ -57,3 +57,22 @@ class Finding:
             "source": self.source,
             "extra": self.extra,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Finding":
+        confidence_raw = data.get("confidence", Confidence.MEDIUM.value)
+        try:
+            confidence = Confidence(confidence_raw)
+        except ValueError:
+            confidence = Confidence.MEDIUM
+        extra = data.get("extra")
+        return cls(
+            category=str(data.get("category", "")),
+            severity=Severity(str(data.get("severity", Severity.LOW.value))),
+            summary=str(data.get("summary", "")),
+            confidence=confidence,
+            mitre_technique=str(data.get("mitre_technique", "")),
+            detail=str(data.get("detail", "")),
+            source=str(data.get("source", "")),
+            extra=extra if isinstance(extra, dict) else {},
+        )

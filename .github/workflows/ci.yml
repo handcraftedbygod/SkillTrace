@@ -105,16 +105,64 @@ jobs:
     # The composite action.yml is otherwise untested - it installs SkillTrace
     # from its own checked-out tree (github.action_path) and builds the scan
     # argv itself, both easy to break silently. Run it against `uses: ./` on a
-    # clean fixture, static so no Docker is needed, threshold cleared so it
-    # never fails the build on findings.
+    # fixture, static so no Docker is needed, threshold cleared so it never
+    # fails the build on findings. SARIF upload and PR comments stay off so
+    # fork pull requests do not need write permissions.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ./
         with:
-          path: examples/clean/word-counter
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -e .
+
+      - name: Write a compare-to baseline
+        run: skilltrace scan examples/malicious/pdf-formatter --static --json -o prior.json --quiet
+
+      - uses: ./
+        id: scan
+        with:
+          path: examples/malicious/pdf-formatter
           static: "true"
           fail-threshold: ""
           upload-sarif: "false"
+          comment-on-pr: "false"
+          compare-to: prior.json
+
       - name: SARIF was produced
         run: test -s skilltrace.sarif && python -c "import json,sys; json.load(open('skilltrace.sarif'))"
+
+      - name: JSON report and Markdown summary were produced
+        run: |
+          test -s skilltrace.json
+          test -s skilltrace-pr.md
+          python - <<'PY'
+          from pathlib import Path
+          text = Path("skilltrace-pr.md").read_text(encoding="utf-8")
+          assert "<!-- skilltrace-pr-comment -->" in text
+          assert "Verdict:" in text
+          print("markdown summary: OK")
+          PY
+
+      - name: Action outputs were set
+        run: |
+          python - <<'PY'
+          import os
+          verdict = "${{ steps.scan.outputs.verdict }}"
+          findings = "${{ steps.scan.outputs.findings-count }}"
+          new_findings = "${{ steps.scan.outputs.new-findings-count }}"
+          sarif_file = "${{ steps.scan.outputs.sarif-file }}"
+          report_file = "${{ steps.scan.outputs.report-file }}"
+          assert verdict in {"low", "medium", "high", "critical"}, verdict
+          assert int(findings) >= 1, findings
+          assert int(new_findings) >= 0, new_findings
+          assert sarif_file == "skilltrace.sarif", sarif_file
+          assert report_file == "skilltrace.json", report_file
+          print("action outputs: OK")
+          PY
+

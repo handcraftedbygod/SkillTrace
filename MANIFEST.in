@@ -1,0 +1,15 @@
+include LICENSE
+include README.md
+include pyproject.toml
+include action.yml
+include MANIFEST.in
+recursive-include docker *
+recursive-include sentinel *.py
+prune tests
+prune benchmarks
+prune examples
+prune docs
+prune .github
+global-exclude __pycache__
+global-exclude *.py[cod]
+global-exclude *.egg-info
