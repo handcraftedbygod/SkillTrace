@@ -578,7 +578,12 @@ def print_scan_complete(
 def print_comparison(console: Console, report: Report, comparison: ReportComparison) -> None:
     label = report.skill_name or report.skill_path
     since = datetime.fromtimestamp(comparison.prior_generated_at).strftime("%Y-%m-%d %H:%M")
-    if not comparison.new_findings and not comparison.resolved_count:
+    if (
+        not comparison.new_findings
+        and not comparison.escalated_findings
+        and not comparison.resolved_count
+        and not comparison.new_capabilities
+    ):
         console.print(f"{label}: no change since last scan ({since}).", style="dim")
         return
     console.print()
@@ -586,5 +591,13 @@ def print_comparison(console: Console, report: Report, comparison: ReportCompari
     if comparison.new_findings:
         console.print(f"{len(comparison.new_findings)} new finding(s):", style="bold red")
         console.print(_findings_table(comparison.new_findings))
+    if comparison.escalated_findings:
+        console.print(f"{len(comparison.escalated_findings)} escalated finding(s):", style="bold red")
+        console.print(_findings_table(comparison.escalated_findings))
+    if comparison.new_capabilities:
+        console.print(
+            "new capabilities: " + ", ".join(comparison.new_capabilities),
+            style="bold red",
+        )
     if comparison.resolved_count:
         console.print(f"{comparison.resolved_count} finding(s) no longer present.", style="green")

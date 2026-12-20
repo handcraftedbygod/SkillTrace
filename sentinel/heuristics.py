@@ -20,6 +20,7 @@ except ModuleNotFoundError:  # pragma: no cover - depends on the interpreter ver
 
 from sentinel.findings import Finding, Severity
 from sentinel.known_malicious_packages import KNOWN_MALICIOUS_PACKAGES, KnownMaliciousPackage
+from sentinel.mcp import scan_for_mcp_configs
 from sentinel.skillmd import (
     SkillMdNotFoundError,
     SkillMdParseError,
@@ -95,7 +96,7 @@ JS_EVAL_DECODE_RE = re.compile(
 
 TEXT_EXTENSIONS = {
     ".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".ps1", ".psm1",
-    ".rb", ".pl", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".env",
+    ".rb", ".pl", ".txt", ".md", ".mdc", ".json", ".yaml", ".yml", ".toml", ".env",
 }
 
 
@@ -1183,7 +1184,7 @@ CONCEALMENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-PROSE_INSTRUCTION_EXTENSIONS = {".md", ".txt"}
+PROSE_INSTRUCTION_EXTENSIONS = {".md", ".mdc", ".txt"}
 
 # Claude Code's hook events (docs.anthropic.com/claude-code hooks reference). A
 # hook is a shell command the agent runs automatically - on every prompt, every
@@ -1947,7 +1948,21 @@ def run_heuristics(
     findings.extend(scan_for_hidden_executable_content(skill_dir))
     findings.extend(scan_for_symlink_escapes(skill_dir))
     findings.extend(scan_for_hook_configs(skill_dir))
+    findings.extend(scan_for_mcp_configs(skill_dir))
     findings.extend(scan_for_repo_supply_chain(skill_dir))
+
+    # Cursor/Claude/Grok rule files are prose the agent follows, same as SKILL.md.
+    if skill_dir.is_dir():
+        for rule_file in sorted(skill_dir.glob("*.mdc")) + sorted(skill_dir.glob("*.md")):
+            if rule_file.name.lower() == "skill.md":
+                continue
+            if skill_dir.name.lower() != "rules" and rule_file.suffix.lower() != ".mdc":
+                continue
+            try:
+                rule_text = rule_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            findings.extend(scan_text_for_prose_instructions(rule_text, str(rule_file)))
 
     skill_md_path = find_skill_md_file(skill_dir)
     if skill_md_path is not None:

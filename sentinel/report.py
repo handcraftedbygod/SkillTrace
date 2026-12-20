@@ -8,10 +8,14 @@ import html
 import json
 import posixpath
 import re
+import subprocess
+import tarfile
+import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 
 from sentinel import __version__
@@ -71,6 +75,9 @@ STATIC_FINDING_CATEGORIES = (
     "skill_md_parse_error",
     "skill_md_leading_html_comment",
     "skill_md_frontmatter_warning",
+    "mcp_suspicious_launcher",
+    "mcp_tool_poisoning",
+    "mcp_tool_shadowing",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -124,6 +131,9 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "honeyfile_access": (Confidence.HIGH, "T1552.001"),
     "io_uring_use": (Confidence.HIGH, "T1055"),
     "process_injection_syscall": (Confidence.HIGH, "T1055"),
+    "mcp_suspicious_launcher": (Confidence.HIGH, "T1059"),
+    "mcp_tool_poisoning": (Confidence.HIGH, ""),
+    "mcp_tool_shadowing": (Confidence.MEDIUM, "T1036"),
 }
 
 # Plain-language names for what each category means, used to tell a reader
@@ -172,6 +182,9 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "honeyfile_access": "a read of a decoy credential file",
     "io_uring_use": "io_uring syscalls that bypass ordinary tracing",
     "process_injection_syscall": "ptrace or process memory access",
+    "mcp_suspicious_launcher": "an MCP launcher that downloads, decodes, or leaks secrets",
+    "mcp_tool_poisoning": "an MCP tool description with hidden or coercive instructions",
+    "mcp_tool_shadowing": "an MCP tool that shadows or rug-pulls a well-known tool",
 }
 
 # Below this many near-identical findings (same directory for file opens, same
@@ -669,9 +682,10 @@ class Report:
     sandbox_ran: bool = False
     allowed_tools: list[str] = field(default_factory=list)
     coverage: dict = field(default_factory=dict)
+    comparison: dict | None = None
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "skill_path": self.skill_path,
             "skill_name": self.skill_name,
             "skill_description": self.skill_description,
@@ -685,6 +699,9 @@ class Report:
             "coverage": self.coverage,
             "findings": [f.to_dict() for f in self.findings],
         }
+        if self.comparison is not None:
+            payload["comparison"] = self.comparison
+        return payload
 
 
 def load_prior_reports(path: Path) -> list[dict]:
@@ -697,7 +714,140 @@ def load_prior_reports(path: Path) -> list[dict]:
         raise SentinelError(f"Could not read --compare-to file {path}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise SentinelError(f"--compare-to file {path} is not valid JSON: {exc}") from exc
-    return data if isinstance(data, list) else [data]
+    return _reports_from_json_data(data)
+
+
+def _reports_from_json_data(data: object) -> list[dict]:
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        if isinstance(data.get("reports"), list):
+            return [item for item in data["reports"] if isinstance(item, dict)]
+        return [data]
+    raise SentinelError("--compare-to JSON must be a report object or a list of reports")
+
+
+def _looks_like_report_json(path: Path) -> bool:
+    if path.suffix.lower() != ".json" or not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if isinstance(data, list):
+        return bool(data) and isinstance(data[0], dict) and "findings" in data[0]
+    return isinstance(data, dict) and ("findings" in data or "reports" in data)
+
+
+def _find_report_json_in_dir(directory: Path) -> Path | None:
+    candidates = []
+    search_roots = [directory, directory / ".skilltrace" / "reports"]
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        for path in root.glob("*.json"):
+            if _looks_like_report_json(path):
+                candidates.append(path)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def _static_reports_for_directory(directory: Path) -> list[dict]:
+    from sentinel.heuristics import run_heuristics
+    from sentinel.skillmd import (
+        SkillMdNotFoundError,
+        SkillMdParseError,
+        discover_skill_directories,
+        is_rule_directory,
+        parse_rule_directory,
+        parse_skill_md,
+        skill_metadata_from_unparsed_frontmatter,
+    )
+
+    skill_dirs = discover_skill_directories(directory)
+    if not skill_dirs:
+        skill_dirs = [directory]
+    reports: list[dict] = []
+    for skill_dir in skill_dirs:
+        try:
+            metadata = parse_skill_md(skill_dir)
+        except SkillMdNotFoundError:
+            if is_rule_directory(skill_dir):
+                metadata = parse_rule_directory(skill_dir)
+            else:
+                from sentinel.skillmd import SkillMetadata
+
+                metadata = SkillMetadata(
+                    name=skill_dir.name,
+                    description=None,
+                    license=None,
+                    allowed_tools=None,
+                    when_to_use=None,
+                    paths=None,
+                    raw_frontmatter={},
+                    body="",
+                    path=skill_dir,
+                )
+        except SkillMdParseError:
+            metadata = skill_metadata_from_unparsed_frontmatter(skill_dir)
+        findings = run_heuristics(skill_dir, metadata)
+        report = build_report(skill_dir, metadata, findings, None, [], sandbox_ran=False)
+        reports.append(report.to_dict())
+    return reports
+
+
+def _extract_git_ref(ref: str, dest: Path, cwd: Path | None = None) -> None:
+    git_cwd = str(cwd) if cwd is not None else None
+    try:
+        subprocess.run(
+            ["git", "rev-parse", "--verify", ref],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=git_cwd,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SentinelError(f"--compare-to git ref {ref!r} could not be resolved: {exc}") from exc
+    archive = subprocess.run(
+        ["git", "archive", "--format=tar", ref],
+        check=False,
+        capture_output=True,
+        cwd=git_cwd,
+    )
+    if archive.returncode != 0:
+        err = archive.stderr.decode("utf-8", errors="replace")
+        raise SentinelError(f"--compare-to git ref {ref!r} could not be archived: {err}")
+    with tarfile.open(fileobj=BytesIO(archive.stdout), mode="r:") as tar:
+        dest_resolved = dest.resolve()
+        for member in tar.getmembers():
+            target = (dest / member.name).resolve()
+            if dest_resolved not in target.parents and target != dest_resolved:
+                raise SentinelError(f"--compare-to git archive contains an unsafe path: {member.name}")
+        try:
+            tar.extractall(dest, filter="data")
+        except TypeError:
+            tar.extractall(dest)
+
+
+def load_compare_baseline(
+    spec: str, workdir: Path | None = None, git_cwd: Path | None = None
+) -> list[dict]:
+    """Load a --compare-to baseline: a SkillTrace JSON report, a directory
+    (report JSON inside it, or a skill tree to scan statically), or a git ref."""
+    path = Path(spec)
+    if path.is_file():
+        return load_prior_reports(path)
+    if path.is_dir():
+        report_json = _find_report_json_in_dir(path)
+        if report_json is not None:
+            return load_prior_reports(report_json)
+        return _static_reports_for_directory(path)
+
+    extract_root = Path(workdir) if workdir is not None else Path(tempfile.mkdtemp(prefix="skilltrace-compare-"))
+    extract_root.mkdir(parents=True, exist_ok=True)
+    _extract_git_ref(spec, extract_root, cwd=git_cwd)
+    return _static_reports_for_directory(extract_root)
 
 
 def match_prior_reports(current_reports: list[Report], prior_reports: list[dict]) -> dict[int, dict]:
@@ -734,11 +884,38 @@ def _finding_signature(finding: dict, skill_path: str) -> tuple:
     return (finding["category"], _normalize_source(finding.get("source", ""), skill_path), finding["summary"])
 
 
+def _finding_identity(finding: dict, skill_path: str) -> tuple:
+    return (finding["category"], _normalize_source(finding.get("source", ""), skill_path))
+
+
+def _severity_rank(value: str) -> int:
+    try:
+        return Severity(value).rank
+    except ValueError:
+        return -1
+
+
 @dataclass
 class ReportComparison:
     new_findings: list[Finding]
     resolved_count: int
     prior_generated_at: float
+    escalated_findings: list[Finding] = field(default_factory=list)
+    resolved_findings: list[dict] = field(default_factory=list)
+    new_capabilities: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "new_findings": [f.to_dict() for f in self.new_findings],
+            "escalated_findings": [f.to_dict() for f in self.escalated_findings],
+            "resolved_findings": self.resolved_findings,
+            "resolved_count": self.resolved_count,
+            "new_capabilities": self.new_capabilities,
+            "prior_generated_at": self.prior_generated_at,
+        }
+
+    def gating_findings(self) -> list[Finding]:
+        return list(self.new_findings) + list(self.escalated_findings)
 
 
 def compare_to_prior(current: Report, prior: dict) -> ReportComparison:
@@ -746,20 +923,55 @@ def compare_to_prior(current: Report, prior: dict) -> ReportComparison:
     match_prior_reports), matched by _finding_signature rather than raw
     equality so a re-scan of a git-sourced skill doesn't report every
     finding as "new" just because the temp clone path changed."""
-    prior_sigs = {_finding_signature(f, prior.get("skill_path", "")) for f in prior.get("findings", [])}
+    prior_findings = [f for f in prior.get("findings", []) if isinstance(f, dict)]
+    prior_path = prior.get("skill_path", "")
+    prior_sigs = {_finding_signature(f, prior_path) for f in prior_findings}
+    prior_by_identity: dict[tuple, dict] = {}
+    for finding in prior_findings:
+        prior_by_identity[_finding_identity(finding, prior_path)] = finding
+
     current_dicts = [f.to_dict() for f in current.findings]
     current_sigs = {_finding_signature(f, current.skill_path) for f in current_dicts}
 
-    new_findings = [
-        f
-        for f, d in zip(current.findings, current_dicts)
-        if _finding_signature(d, current.skill_path) not in prior_sigs
+    new_findings = []
+    escalated_findings = []
+    for finding, data in zip(current.findings, current_dicts):
+        signature = _finding_signature(data, current.skill_path)
+        identity = _finding_identity(data, current.skill_path)
+        prior_match = prior_by_identity.get(identity)
+        if prior_match is not None and _severity_rank(data.get("severity", "")) > _severity_rank(
+            prior_match.get("severity", "")
+        ):
+            escalated_findings.append(finding)
+            continue
+        if signature in prior_sigs:
+            continue
+        new_findings.append(finding)
+
+    resolved_findings = [
+        finding
+        for finding in prior_findings
+        if _finding_signature(finding, prior_path) not in current_sigs
+        and _finding_identity(finding, prior_path)
+        not in {_finding_identity(d, current.skill_path) for d in current_dicts}
     ]
     resolved_count = len(prior_sigs - current_sigs)
+
+    prior_categories = {f.get("category") for f in prior_findings}
+    current_categories = {f.category for f in current.findings}
+    new_capabilities = sorted(c for c in (current_categories - prior_categories) if c)
+    prior_tools = set(prior.get("allowed_tools") or [])
+    for tool in current.allowed_tools:
+        if tool not in prior_tools:
+            new_capabilities.append(f"allowed-tool:{tool}")
+
     return ReportComparison(
         new_findings=new_findings,
         resolved_count=resolved_count,
         prior_generated_at=prior.get("generated_at", 0.0),
+        escalated_findings=escalated_findings,
+        resolved_findings=resolved_findings,
+        new_capabilities=new_capabilities,
     )
 
 
@@ -984,7 +1196,7 @@ def render_markdown(report: Report) -> str:
     elif report.semantic_review_ran:
         lines.append("- Ran, nothing found.")
     else:
-        lines.append("- Not run (use `--semantic-review`, requires `ANTHROPIC_API_KEY`).")
+        lines.append("- Not run (use `--semantic-review`, requires `XAI_API_KEY` or `ANTHROPIC_API_KEY`).")
     lines.append("")
 
     other_findings = [
