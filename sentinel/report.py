@@ -20,9 +20,12 @@ from sentinel.sandbox import (
     DnsQuery,
     SandboxRunResult,
     SentinelError,
+    resolved_open_path,
     strace_connect_events,
     strace_notable_execve_events,
+    strace_notable_mutation_events,
     strace_notable_openat_events,
+    _execve_path,
 )
 from sentinel.skillmd import SkillMetadata, normalize_allowed_tools
 
@@ -61,6 +64,7 @@ STATIC_FINDING_CATEGORIES = (
     "remote_module_exec",
     "supply_chain_loader_indicator",
     "hook_sandbox_disable",
+    "skill_md_parse_error",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -101,6 +105,8 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "dns_lookup": (Confidence.HIGH, "T1071.004"),
     "tls_handshake_failed": (Confidence.MEDIUM, ""),
     "out_of_scope_file_access": (Confidence.HIGH, "T1005"),
+    "out_of_scope_file_mutation": (Confidence.HIGH, "T1222"),
+    "skill_md_parse_error": (Confidence.HIGH, ""),
     "unexpected_subprocess": (Confidence.HIGH, "T1059"),
     "differential_behavior_change": (Confidence.MEDIUM, "T1497"),
     "network_connection": (Confidence.LOW, "T1071"),
@@ -136,6 +142,8 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "network_connection": "unexpected outbound connection attempts",
     "dns_lookup": "a DNS lookup for an external host (sinkholed, never actually reached)",
     "out_of_scope_file_access": "file access outside the skill's own directory",
+    "out_of_scope_file_mutation": "a file change outside the skill's own directory",
+    "skill_md_parse_error": "unreadable SKILL.md YAML frontmatter",
     "unexpected_subprocess": "an unexpected subprocess",
     "tls_handshake_failed": "a failed TLS handshake (possible certificate pinning)",
     "sandbox_timeout": "a sandbox timeout",
@@ -165,21 +173,8 @@ NOT_CHECKED_NO_ENTRYPOINT = (
     "Not checked: no bundled script, --invoke flag, or SKILL.md usage example to run in the sandbox."
 )
 
-OPENAT_PATH_RE = re.compile(r'^AT_FDCWD,\s*"([^"]*)"')
-
-
-def _openat_path(raw_args: str) -> str:
-    match = OPENAT_PATH_RE.match(raw_args)
-    return match.group(1) if match else raw_args
-
-
-EXECVE_PATH_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
-
-
 def _execve_command_name(raw_args: str) -> str:
-    match = EXECVE_PATH_RE.match(raw_args)
-    path = match.group(1) if match else raw_args
-    return posixpath.basename(path)
+    return posixpath.basename(_execve_path(raw_args))
 
 
 EXECVE_PATH_AND_ARGV_RE = re.compile(r'^(".*?",\s*\[.*?\])')
@@ -265,7 +260,7 @@ def _skill_unreadable(result: SandboxRunResult) -> bool:
     if result.exit_code == 96:
         return True
     return any(
-        e.syscall == "openat"
+        e.syscall in {"open", "openat", "openat2"}
         and ("EACCES" in e.result or "EPERM" in e.result)
         and '"/skill' in e.raw_args
         for e in result.strace_events
@@ -364,28 +359,59 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
             )
 
     by_directory: dict[str, list] = {}
+    resolved_open_paths: dict[int, str] = {}
     for event in strace_notable_openat_events(result.strace_events):
-        directory = posixpath.dirname(_openat_path(event.raw_args))
+        path = resolved_open_path(result.strace_events, event)
+        resolved_open_paths[id(event)] = path
+        directory = posixpath.dirname(path)
         by_directory.setdefault(directory, []).append(event)
 
     for directory, group in by_directory.items():
         if len(group) < NEAR_DUPLICATE_THRESHOLD:
             for event in group:
+                path = resolved_open_paths[id(event)]
                 findings.append(
                     Finding(
                         category="out_of_scope_file_access",
                         severity=Severity.HIGH,
-                        summary=f"Opened a file outside the skill's own directory: {event.raw_args}",
+                        summary=f"Opened a file outside the skill's own directory: {path}",
                         source=source,
                     )
                 )
         else:
-            sample = ", ".join(_openat_path(e.raw_args) for e in group[:3])
+            sample = ", ".join(resolved_open_paths[id(e)] for e in group[:3])
             findings.append(
                 Finding(
                     category="out_of_scope_file_access",
                     severity=Severity.HIGH,
                     summary=f"Opened {len(group)} files outside the skill's own directory, all "
+                    f"under `{directory}/` (e.g. {sample}, ...)",
+                    source=source,
+                )
+            )
+
+    mutation_by_directory: dict[str, list] = {}
+    for event, path in strace_notable_mutation_events(result.strace_events):
+        mutation_by_directory.setdefault(posixpath.dirname(path), []).append((event, path))
+
+    for directory, group in mutation_by_directory.items():
+        if len(group) < NEAR_DUPLICATE_THRESHOLD:
+            for event, path in group:
+                findings.append(
+                    Finding(
+                        category="out_of_scope_file_mutation",
+                        severity=Severity.HIGH,
+                        summary=f"{event.syscall} on a path outside the skill's own directory: {path}",
+                        source=source,
+                    )
+                )
+        else:
+            sample = ", ".join(path for _, path in group[:3])
+            findings.append(
+                Finding(
+                    category="out_of_scope_file_mutation",
+                    severity=Severity.HIGH,
+                    summary=f"{len(group)} file mutations outside the skill's own directory, all "
                     f"under `{directory}/` (e.g. {sample}, ...)",
                     source=source,
                 )
@@ -463,8 +489,10 @@ def sandbox_result_signature(result: SandboxRunResult) -> frozenset:
             signature.add(("dns", name))
 
     for event in strace_notable_openat_events(result.strace_events):
-        directory = posixpath.dirname(_openat_path(event.raw_args))
+        directory = posixpath.dirname(resolved_open_path(result.strace_events, event))
         signature.add(("file", directory))
+    for event, path in strace_notable_mutation_events(result.strace_events):
+        signature.add(("mutate", event.syscall, posixpath.dirname(path)))
 
     for event in strace_notable_execve_events(result.strace_events, result.invocation):
         signature.add(("subprocess", _execve_path_and_argv(event.raw_args)))
@@ -798,7 +826,11 @@ def render_markdown(report: Report) -> str:
         lines.append("- Nothing unusual observed." if report.sandbox_ran else f"- {unchecked_note}")
     lines.append("")
 
-    file_findings = [f for f in report.findings if f.category == "out_of_scope_file_access"]
+    file_findings = [
+        f
+        for f in report.findings
+        if f.category in ("out_of_scope_file_access", "out_of_scope_file_mutation")
+    ]
     lines.append("## Out-of-scope file access")
     if file_findings:
         for f in file_findings:
@@ -969,7 +1001,11 @@ def _report_body_html(report: Report) -> str:
         for f in report.findings
         if f.category in ("sandbox_timeout", "sandbox_no_trace_data", "sandbox_not_attempted", "unexpected_subprocess")
     ]
-    file_findings = [f for f in report.findings if f.category == "out_of_scope_file_access"]
+    file_findings = [
+        f
+        for f in report.findings
+        if f.category in ("out_of_scope_file_access", "out_of_scope_file_mutation")
+    ]
     static_findings = [f for f in report.findings if f.category in STATIC_FINDING_CATEGORIES]
     semantic_findings = [f for f in report.findings if f.category == "semantic_review"]
     other_findings = [

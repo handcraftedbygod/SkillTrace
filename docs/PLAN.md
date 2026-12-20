@@ -63,7 +63,7 @@ skilltrace/
 
 ### Step 2 - `docker/Dockerfile` + `dnsmasq.conf` + `mitmproxy-addon.py` + `entrypoint.sh`
 - Dockerfile: `ARG`/`ENV` proxy plumbing early (build-time only, stripped before runtime) so `apt-get`/`pip install mitmproxy` succeed through this environment's proxy; pre-bake the mitmproxy CA at build time into the OS trust store *and* `certifi`'s bundle (`requests`/`urllib3` ignore the OS store).
-- `entrypoint.sh`: start dnsmasq (loopback) → start `mitmdump` (loopback) → poll-wait both ready → `exec strace -f -tt -s 256 -e trace=execve,connect,openat -o /scratch/strace.log -- "$@"`.
+- `entrypoint.sh`: start dnsmasq (loopback) → start `mitmdump` (loopback) → poll-wait both ready → `strace -f -y -tt -s 256` with a filter covering execve/execveat, connect/send, open/openat, chdir, and mutating file syscalls, writing `/scratch/strace.log`.
 - **Done when:** `docker build` succeeds; manual smoke test (`curl https://example.com` inside the container) shows the query in the dnsmasq log, the decrypted host+path in the mitm log, and the connect/execve calls in strace - **pending Docker daemon availability**.
 
 ### Step 3 - `sandbox.py`

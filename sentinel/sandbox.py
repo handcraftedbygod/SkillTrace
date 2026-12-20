@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sentinel.allowlist import is_benign_path
-from sentinel.skillmd import BundledFile, extract_usage_examples
+from sentinel.skillmd import PLACEHOLDER_TOKEN_RE, BundledFile, extract_usage_examples
 
 DOCKER_DIR = Path(__file__).resolve().parent.parent / "docker"
 IMAGE_TAG = "skilltrace-sandbox"
@@ -150,14 +150,16 @@ def build_invocation_candidates(
     for bundled_file in bundled_files:
         if not bundled_file.is_script:
             continue
-        # A file under a templates/ directory is explicitly signaling "not meant
-        # to run as-is" - found containing a literal, unresolved placeholder URL
-        # (templates/install.sh, punkscience/agent-skills) that produced a
-        # nonsensical network_request finding when run directly. Content-level
-        # placeholder detection (PLACEHOLDER_TOKEN_RE, skillmd.py) only covers
-        # SKILL.md's own usage examples, not arbitrary bundled file contents.
+        # templates/ used to be skipped wholesale, which let a real payload hide
+        # there and never run. Only skip a templates/ script whose own content
+        # still has unresolved placeholders (templates/install.sh in
+        # punkscience/agent-skills), the original false-positive case.
         if "templates" in Path(bundled_file.relative_path).parts[:-1]:
-            continue
+            script_path = bundled_file.path
+            if not script_path.is_file():
+                script_path = skill_dir / bundled_file.relative_path
+            if _script_has_unresolved_placeholders(script_path):
+                continue
         interpreter = INTERPRETER_BY_SUFFIX.get(bundled_file.path.suffix)
         if interpreter:
             candidates.append(f"{interpreter} {shlex.quote(bundled_file.relative_path)}")
@@ -171,6 +173,14 @@ def build_invocation_candidates(
             seen.add(candidate)
             deduped.append(candidate)
     return deduped[:max_candidates]
+
+
+def _script_has_unresolved_placeholders(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(PLACEHOLDER_TOKEN_RE.search(text))
 
 
 # --- running the sandbox ----------------------------------------------------
@@ -283,20 +293,171 @@ def strace_connect_events(events: list[StraceEvent]) -> list[StraceEvent]:
     return [
         e
         for e in events
-        if e.syscall == "connect" and ("AF_INET" in e.raw_args)
+        if e.syscall in {"connect", "sendto", "sendmsg"} and ("AF_INET" in e.raw_args)
     ]
 
 
+EXEC_SYSCALLS = {"execve", "execveat"}
+OPEN_SYSCALLS = {"open", "openat", "openat2"}
+MUTATION_SYSCALLS = {
+    "chmod",
+    "fchmod",
+    "fchmodat",
+    "chown",
+    "lchown",
+    "fchown",
+    "fchownat",
+    "unlink",
+    "unlinkat",
+    "rename",
+    "renameat",
+    "renameat2",
+    "truncate",
+    "mkdir",
+    "mkdirat",
+    "rmdir",
+    "symlink",
+    "symlinkat",
+    "link",
+    "linkat",
+    "write",
+    "pwrite64",
+    "writev",
+    "pwritev",
+    "ftruncate",
+}
+CWD_SYSCALLS = {"chdir", "fchdir"}
+FORK_SYSCALLS = {"clone", "clone3", "fork", "vfork"}
+DEFAULT_SANDBOX_CWD = "/skill"
+
+# Syscalls collected by docker/entrypoint.sh. Kept here so tests can assert the
+# filter still covers execveat, chdir, and mutating file operations.
+STRACE_TRACE_SYSCALLS = (
+    "execve,execveat,connect,sendto,sendmsg,open,openat,openat2,"
+    "chdir,fchdir,clone,clone3,fork,vfork,"
+    "chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,"
+    "unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,"
+    "mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,"
+    "write,pwrite64,writev,pwritev,kill"
+)
+
+
 def strace_execve_events(events: list[StraceEvent]) -> list[StraceEvent]:
-    return [e for e in events if e.syscall == "execve"]
+    return [e for e in events if e.syscall in EXEC_SYSCALLS]
 
 
 EXECVE_PATH_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
+EXECVEAT_PATH_RE = re.compile(r'^(?:AT_FDCWD|-?\d+),\s*"((?:[^"\\]|\\.)*)"')
+QUOTED_PATH_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+AT_FDCWD_PATH_RE = re.compile(r'^AT_FDCWD,\s*"([^"]*)"')
+FD_RESOLVED_PATH_RE = re.compile(r"^\d+<([^>]+)>")
+RESULT_RESOLVED_PATH_RE = re.compile(r"^\d+<([^>]+)>")
+CHDIR_PATH_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
+FCHDIR_PATH_RE = re.compile(r"^\d+<([^>]+)>")
 
 
 def _execve_path(raw_args: str) -> str:
     match = EXECVE_PATH_RE.match(raw_args)
+    if match:
+        return match.group(1)
+    match = EXECVEAT_PATH_RE.match(raw_args)
     return match.group(1) if match else raw_args
+
+
+def _unescape_strace_path(path: str) -> str:
+    return path.replace(r"\"", '"').replace(r"\\", "\\")
+
+
+def _resolved_path_from_result(result: str) -> str | None:
+    match = RESULT_RESOLVED_PATH_RE.match(result.strip())
+    if not match:
+        return None
+    path = match.group(1)
+    # Pipes/sockets annotate as pipe:[...] / socket:[...] rather than a filesystem path.
+    if path.startswith("/"):
+        return path
+    return None
+
+
+def _resolved_path_from_fd_arg(raw_args: str) -> str | None:
+    match = FD_RESOLVED_PATH_RE.match(raw_args.strip())
+    if match and match.group(1).startswith("/"):
+        return match.group(1)
+    return None
+
+
+def _join_cwd(cwd: str, raw_path: str) -> str:
+    if raw_path.startswith("/"):
+        return posixpath.normpath(raw_path)
+    return posixpath.normpath(posixpath.join(cwd, raw_path))
+
+
+def _first_quoted_path(raw_args: str) -> str | None:
+    match = QUOTED_PATH_RE.search(raw_args)
+    return _unescape_strace_path(match.group(1)) if match else None
+
+
+def _at_fdcwd_path(raw_args: str) -> str | None:
+    match = AT_FDCWD_PATH_RE.match(raw_args)
+    return match.group(1) if match else None
+
+
+class _TracePathState:
+    """Per-pid cwd tracking so relative opens after chdir resolve correctly."""
+
+    def __init__(self) -> None:
+        self.cwd_by_pid: dict[str, str] = {}
+
+    def cwd_for(self, pid: str) -> str:
+        return self.cwd_by_pid.get(pid, DEFAULT_SANDBOX_CWD)
+
+    def observe(self, event: StraceEvent) -> None:
+        if event.syscall in FORK_SYSCALLS and not event.result.startswith("-1"):
+            child = event.result.split()[0] if event.result.strip() else ""
+            if child.isdigit():
+                self.cwd_by_pid[child] = self.cwd_for(event.pid)
+            return
+        if event.result.startswith("-1"):
+            return
+        if event.syscall == "chdir":
+            match = CHDIR_PATH_RE.match(event.raw_args)
+            if match:
+                self.cwd_by_pid[event.pid] = _join_cwd(self.cwd_for(event.pid), match.group(1))
+            return
+        if event.syscall == "fchdir":
+            resolved = _resolved_path_from_fd_arg(event.raw_args)
+            if resolved:
+                self.cwd_by_pid[event.pid] = posixpath.normpath(resolved)
+
+
+def resolve_event_paths(event: StraceEvent, cwd: str) -> list[str]:
+    """Filesystem paths this event touched, resolved against cwd / strace -y."""
+    resolved_from_result = _resolved_path_from_result(event.result)
+    if event.syscall in OPEN_SYSCALLS:
+        raw_path = _at_fdcwd_path(event.raw_args)
+        if raw_path is None:
+            raw_path = _first_quoted_path(event.raw_args)
+        if resolved_from_result:
+            return [posixpath.normpath(resolved_from_result)]
+        if raw_path is None:
+            return []
+        return [_join_cwd(cwd, raw_path)]
+
+    if event.syscall in {"write", "pwrite64", "writev", "pwritev", "ftruncate", "fchmod", "fchown"}:
+        fd_path = _resolved_path_from_fd_arg(event.raw_args)
+        return [posixpath.normpath(fd_path)] if fd_path else []
+
+    if event.syscall in {"rename", "renameat", "renameat2", "link", "linkat", "symlink", "symlinkat"}:
+        paths = [_unescape_strace_path(p) for p in QUOTED_PATH_RE.findall(event.raw_args)]
+        return [_join_cwd(cwd, p) for p in paths]
+
+    if event.syscall in MUTATION_SYSCALLS:
+        raw_path = _at_fdcwd_path(event.raw_args) or _first_quoted_path(event.raw_args)
+        if raw_path is None:
+            return []
+        return [_join_cwd(cwd, raw_path)]
+
+    return []
 
 
 def strace_notable_execve_events(events: list[StraceEvent], invocation: str) -> list[StraceEvent]:
@@ -349,28 +510,62 @@ def _is_package_boundary_probe(path: str, result: str) -> bool:
     return path in PACKAGE_BOUNDARY_FILES and "ENOENT" in result
 
 
+def _path_is_notable(path: str, result: str) -> bool:
+    if is_benign_path(path):
+        return False
+    if _is_package_boundary_probe(path, result):
+        return False
+    return True
+
+
 def strace_notable_openat_events(events: list[StraceEvent]) -> list[StraceEvent]:
+    """Open events whose resolved path sits outside the skill / allowlist.
+
+    Relative AT_FDCWD paths are resolved against the traced pid's current
+    working directory, which starts at /skill and follows successful chdir /
+    fchdir. strace -y result annotations (`3</etc/hostname>`) win when present.
+    """
     notable = []
+    state = _TracePathState()
     for e in events:
-        path_match = re.match(r'^AT_FDCWD,\s*"([^"]*)"', e.raw_args)
-        if not path_match:
+        state.observe(e)
+        if e.syscall not in OPEN_SYSCALLS:
             continue
-        raw_path = path_match.group(1)
-        if not raw_path.startswith("/"):
-            # AT_FDCWD-relative: the traced process's cwd is always /skill (the
-            # container's WORKDIR), so resolve against that before judging scope.
-            # Without this, a plain in-skill read like "sample.txt" gets flagged
-            # as "outside the skill's own directory" purely because the literal
-            # string doesn't start with /skill/ - a false positive on the tool's
-            # own "should scan clean" example. A path that escapes via ../.. still
-            # normalizes outside /skill and is correctly flagged (path traversal).
-            raw_path = posixpath.normpath(posixpath.join("/skill", raw_path))
-        if is_benign_path(raw_path):
+        paths = resolve_event_paths(e, state.cwd_for(e.pid))
+        if not paths:
             continue
-        if _is_package_boundary_probe(raw_path, e.result):
+        raw_path = paths[0]
+        if not _path_is_notable(raw_path, e.result):
             continue
         notable.append(e)
     return notable
+
+
+def strace_notable_mutation_events(events: list[StraceEvent]) -> list[tuple[StraceEvent, str]]:
+    """Mutating file syscalls whose resolved path is outside the skill."""
+    notable: list[tuple[StraceEvent, str]] = []
+    state = _TracePathState()
+    for e in events:
+        state.observe(e)
+        if e.syscall not in MUTATION_SYSCALLS:
+            continue
+        for path in resolve_event_paths(e, state.cwd_for(e.pid)):
+            if _path_is_notable(path, e.result):
+                notable.append((e, path))
+                break
+    return notable
+
+
+def resolved_open_path(events: list[StraceEvent], target: StraceEvent) -> str:
+    """Resolved path for one open event, using cwd state from prior events."""
+    state = _TracePathState()
+    for e in events:
+        state.observe(e)
+        if e is target:
+            paths = resolve_event_paths(e, state.cwd_for(e.pid))
+            return paths[0] if paths else target.raw_args
+    paths = resolve_event_paths(target, DEFAULT_SANDBOX_CWD)
+    return paths[0] if paths else target.raw_args
 
 
 DNSMASQ_QUERY_RE = re.compile(
