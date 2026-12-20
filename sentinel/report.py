@@ -825,6 +825,13 @@ class Report:
     coverage: dict = field(default_factory=dict)
     comparison: dict | None = None
     source: dict | None = None
+    suppressed_findings: list[dict] = field(default_factory=list)
+    expired_suppressions: list[dict] = field(default_factory=list)
+    policy_warnings: list[str] = field(default_factory=list)
+
+    @property
+    def suppressed_count(self) -> int:
+        return len(self.suppressed_findings)
 
     def to_dict(self) -> dict:
         payload = {
@@ -840,7 +847,13 @@ class Report:
             "allowed_tools": self.allowed_tools,
             "coverage": self.coverage,
             "findings": [f.to_dict() for f in self.findings],
+            "suppressed_findings": list(self.suppressed_findings),
+            "suppressed_count": len(self.suppressed_findings),
         }
+        if self.expired_suppressions:
+            payload["expired_suppressions"] = list(self.expired_suppressions)
+        if self.policy_warnings:
+            payload["policy_warnings"] = list(self.policy_warnings)
         if self.comparison is not None:
             payload["comparison"] = self.comparison
         if self.source is not None:
@@ -862,6 +875,9 @@ class Report:
         comparison = data.get("comparison") if isinstance(data.get("comparison"), dict) else None
         source = data.get("source") if isinstance(data.get("source"), dict) else None
         invocations = data.get("invocations") or []
+        suppressed = data.get("suppressed_findings") if isinstance(data.get("suppressed_findings"), list) else []
+        expired = data.get("expired_suppressions") if isinstance(data.get("expired_suppressions"), list) else []
+        warnings = data.get("policy_warnings") if isinstance(data.get("policy_warnings"), list) else []
         return cls(
             skill_path=str(data.get("skill_path", "")),
             skill_name=data.get("skill_name"),
@@ -877,6 +893,9 @@ class Report:
             coverage=coverage,
             comparison=comparison,
             source=source,
+            suppressed_findings=[item for item in suppressed if isinstance(item, dict)],
+            expired_suppressions=[item for item in expired if isinstance(item, dict)],
+            policy_warnings=[str(item) for item in warnings],
         )
 
 
@@ -1332,6 +1351,14 @@ def render_markdown(report: Report) -> str:
     lines.append("")
     lines.append(f"_{risk_guidance(report)}_")
     lines.append("")
+    if report.suppressed_count:
+        lines.append(f"**Suppressed findings:** {report.suppressed_count}")
+        lines.append("")
+    if report.policy_warnings:
+        lines.append("**Policy warnings:**")
+        for warning in report.policy_warnings:
+            lines.append(f"- {warning}")
+        lines.append("")
     lines.append(f"**Invocations attempted:** {', '.join(f'`{i}`' for i in report.invocations) or '(none)'}")
     lines.append("")
     lines.extend(_coverage_markdown(report.coverage))

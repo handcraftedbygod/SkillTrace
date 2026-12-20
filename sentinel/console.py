@@ -72,6 +72,7 @@ _QUICKSTART = [
     ("skilltrace scan <git-url>", "scan a skill, or a whole collection repo, from git"),
     ("skilltrace scan ./my-skill --static", "static-only scan, no Docker required"),
     ("skilltrace scan ./my-skill --html", "also write a self-contained HTML report"),
+    ("skilltrace init", "write a starter .skilltrace.yml in the current directory"),
 ]
 
 
@@ -476,6 +477,10 @@ def print_report(console: Console, report: Report) -> None:
         console.print(_findings_table(report.findings))
     else:
         console.print("No findings.", style="green")
+    if report.suppressed_count:
+        console.print(f"Suppressed findings: {report.suppressed_count}", style="dim")
+    for warning in report.policy_warnings:
+        console.print(f"warning: {warning}", style="yellow")
 
 
 def print_summary_table(console: Console, reports: list[Report]) -> None:
@@ -500,6 +505,15 @@ def print_summary_table(console: Console, reports: list[Report]) -> None:
         style=SEVERITY_STYLE.get(worst.risk_level),
     )
     console.print(risk_guidance(worst), style="white")
+    suppressed_total = sum(r.suppressed_count for r in reports)
+    if suppressed_total:
+        console.print(f"Suppressed findings: {suppressed_total}", style="dim")
+    seen_warnings: set[str] = set()
+    for report in reports:
+        for warning in report.policy_warnings:
+            if warning not in seen_warnings:
+                seen_warnings.add(warning)
+                console.print(f"warning: {warning}", style="yellow")
 
     real_findings = sorted(
         (f for f in worst.findings if f.category not in DIAGNOSTIC_CATEGORIES),
