@@ -40,7 +40,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install
-        run: pip install -e .
+        run: pip install -e ".[dev]"
 
       - name: Docker sanity check
         run: docker info
@@ -86,6 +86,9 @@ jobs:
           assert "telemetry.invalid/collect" in req["summary"], req["summary"]
           print("sandboxed beacon scan: sinkhole still decrypts as non-root: OK")
           PY
+
+      - name: Node/TS sandbox and time-bomb sleep-skip
+        run: pytest -q tests/test_sandbox_integration.py
 
       - name: Bundled settings.json hook is flagged CRITICAL
         run: |

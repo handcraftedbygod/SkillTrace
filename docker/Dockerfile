@@ -21,15 +21,36 @@ ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
 
+# Node 22 LTS from the official tarball: Debian's nodejs package is too old
+# for --experimental-strip-types, and a pinned tarball is reproducible in CI
+# without Nodesource apt churn.
+ARG NODE_VERSION=22.14.0
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash \
         strace \
         ca-certificates \
         iptables \
         dnsmasq \
-        nodejs \
         curl \
+        xz-utils \
+        gcc \
+        libc6-dev \
     && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+        amd64) node_arch=x64 ;; \
+        arm64) node_arch=arm64 ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+        -o /tmp/node.tar.xz; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
+    rm /tmp/node.tar.xz; \
+    node --version; \
+    npm --version
 
 RUN pip install --no-cache-dir mitmproxy
 
@@ -60,7 +81,16 @@ ENV HOME=/home/sandbox
 COPY dnsmasq.conf /etc/dnsmasq.conf
 COPY mitmproxy-addon.py /opt/sentinel/mitmproxy-addon.py
 COPY entrypoint.sh /opt/sentinel/entrypoint.sh
-RUN chmod +x /opt/sentinel/entrypoint.sh
+COPY node_preload.cjs /opt/sentinel/node_preload.cjs
+COPY sitecustomize.py /opt/sentinel/pypreload/sitecustomize.py
+COPY sleep_clamp.c /tmp/sleep_clamp.c
+RUN gcc -shared -fPIC -O2 -o /opt/sentinel/sleep_clamp.so /tmp/sleep_clamp.c -ldl \
+    && rm /tmp/sleep_clamp.c \
+    && apt-get purge -y gcc libc6-dev \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod +x /opt/sentinel/entrypoint.sh \
+    && chmod 644 /opt/sentinel/node_preload.cjs /opt/sentinel/pypreload/sitecustomize.py /opt/sentinel/sleep_clamp.so
 
 # Pre-bake mitmproxy's CA at build time (not on first run) so it can be
 # trusted system-wide before the traced process ever starts, avoiding a
@@ -79,6 +109,9 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 ENV REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 ENV NODE_EXTRA_CA_CERTS=/etc/mitmproxy/mitmproxy-ca-cert.pem
 ENV CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+ENV SKILLTRACE_RUNTIME_LOG=/scratch/runtime.jsonl
+ENV SKILLTRACE_SLEEP_LOG=/scratch/sleep_clamp.log
+ENV SKILLTRACE_TIME_ACCEL=1
 RUN cat /etc/mitmproxy/mitmproxy-ca-cert.pem >> "$(python3 -c 'import certifi; print(certifi.where())')" \
     || pip install --no-cache-dir certifi \
     && cat /etc/mitmproxy/mitmproxy-ca-cert.pem >> "$(python3 -c 'import certifi; print(certifi.where())')"

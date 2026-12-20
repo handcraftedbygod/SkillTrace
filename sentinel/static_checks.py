@@ -259,6 +259,109 @@ def scan_extra_layouts(skill_dir: Path) -> list[Finding]:
     return findings
 
 
+_LONG_PY_SLEEP_RE = re.compile(
+    r"\b(?:time\.sleep|asyncio\.sleep)\(\s*(?P<secs>\d+(?:\.\d+)?)\s*\)"
+)
+_LONG_SHELL_SLEEP_RE = re.compile(r"\bsleep\s+(?P<secs>\d+(?:\.\d+)?)\b")
+_LONG_JS_TIMEOUT_RE = re.compile(
+    r"\bsetTimeout\s*\([^,]*,\s*(?P<ms>\d+)\s*\)"
+)
+_DATE_GATE_RE = re.compile(
+    r"(?:datetime\.now\(\)\s*[><]=?\s*datetime\(|"
+    r"datetime\.utcnow\(\)\s*[><]=?\s*datetime\(|"
+    r"Date\.now\(\)\s*[><]=?\s*\d+|"
+    r"new Date\(\)\s*[><]=?)",
+    re.IGNORECASE,
+)
+_SUSPICIOUS_SINK_RE = re.compile(
+    r"\b(?:curl|wget|fetch|http\.request|https\.request|urllib|requests\.|"
+    r"subprocess|child_process|os\.system|exec\(|eval\(|socket\.|"
+    r"\.aws/credentials|id_rsa|XMLHttpRequest)\b",
+    re.IGNORECASE,
+)
+_RETRY_HINT_RE = re.compile(r"\b(?:retry|retries|backoff|attempt)\b", re.IGNORECASE)
+
+
+def scan_text_for_time_bombs(text: str, source: str) -> list[Finding]:
+    """Flag long delays or date gates paired with a later suspicious sink.
+
+    Short retry sleeps (under 60s) are ignored so ordinary backoff loops stay
+    quiet. A long sleep with no nearby sink is also ignored.
+    """
+    findings: list[Finding] = []
+    sinks = list(_SUSPICIOUS_SINK_RE.finditer(text))
+    if not sinks:
+        return findings
+
+    def _near_sink(index: int) -> bool:
+        return any(abs(match.start() - index) <= 800 or match.start() > index for match in sinks)
+
+    for match in _LONG_PY_SLEEP_RE.finditer(text):
+        seconds = float(match.group("secs"))
+        if seconds < 60:
+            continue
+        window = text[max(0, match.start() - 120) : match.end() + 120]
+        if _RETRY_HINT_RE.search(window) and seconds < 120:
+            continue
+        if _near_sink(match.start()):
+            findings.append(
+                Finding(
+                    category="time_bomb_pattern",
+                    severity=Severity.MEDIUM,
+                    summary=f"Long sleep ({seconds:.0f}s) before a network, credential, or exec sink",
+                    detail=f"line {text[:match.start()].count(chr(10)) + 1}",
+                    source=source,
+                )
+            )
+            break
+
+    if Path(source).suffix.lower() in {".sh", ".bash", ".zsh", ".md"}:
+        for match in _LONG_SHELL_SLEEP_RE.finditer(text):
+            seconds = float(match.group("secs"))
+            if seconds < 60:
+                continue
+            if _near_sink(match.start()):
+                findings.append(
+                    Finding(
+                        category="time_bomb_pattern",
+                        severity=Severity.MEDIUM,
+                        summary=f"Shell sleep ({seconds:.0f}s) before a network, credential, or exec sink",
+                        detail=f"line {text[:match.start()].count(chr(10)) + 1}",
+                        source=source,
+                    )
+                )
+                break
+
+    for match in _LONG_JS_TIMEOUT_RE.finditer(text):
+        millis = int(match.group("ms"))
+        if millis < 60_000:
+            continue
+        if _near_sink(match.start()):
+            findings.append(
+                Finding(
+                    category="time_bomb_pattern",
+                    severity=Severity.MEDIUM,
+                    summary=f"setTimeout delay ({millis}ms) before a network, credential, or exec sink",
+                    detail=f"line {text[:match.start()].count(chr(10)) + 1}",
+                    source=source,
+                )
+            )
+            break
+
+    date_gate = _DATE_GATE_RE.search(text)
+    if date_gate and _near_sink(date_gate.start()):
+        findings.append(
+            Finding(
+                category="time_bomb_pattern",
+                severity=Severity.MEDIUM,
+                summary="Date-gated trigger paired with a network, credential, or exec sink",
+                detail=f"line {text[:date_gate.start()].count(chr(10)) + 1}",
+                source=source,
+            )
+        )
+    return findings
+
+
 def scan_skill_tree_static_extras(skill_dir: Path, metadata: SkillMetadata | None) -> list[Finding]:
     findings: list[Finding] = []
     findings.extend(scan_git_hooks_and_config(skill_dir))
@@ -273,16 +376,17 @@ def scan_skill_tree_static_extras(skill_dir: Path, metadata: SkillMetadata | Non
                 scan_text_for_pipeline_taint(metadata.description, f"{metadata.path} (description)")
             )
     pip_conf_names = {"pip.conf", "pip.ini"}
-    for root, _dirnames, filenames in os.walk(skill_dir):
+    scan_suffixes = {".sh", ".bash", ".zsh", ".md", ".txt", ".py", ".js", ".mjs", ".cjs", ".ts"}
+    for root, dirnames, filenames in os.walk(skill_dir):
+        dirnames[:] = [name for name in dirnames if name not in {"node_modules", ".git", "__pycache__"}]
         root_path = Path(root)
         for filename in filenames:
             path = root_path / filename
             if path.is_symlink() and _resolves_outside(path, skill_dir):
                 continue
             lowered = filename.lower()
-            if lowered in pip_conf_names or lowered == ".npmrc" or path.suffix.lower() in {
-                ".sh", ".bash", ".zsh", ".md", ".txt", ".py",
-            }:
+            suffix = path.suffix.lower()
+            if lowered in pip_conf_names or lowered == ".npmrc" or suffix in scan_suffixes:
                 text, finding, _truncated = read_text_bounded(path)
                 if finding is not None:
                     findings.append(finding)
@@ -291,6 +395,8 @@ def scan_skill_tree_static_extras(skill_dir: Path, metadata: SkillMetadata | Non
                     continue
                 if lowered in pip_conf_names or lowered == ".npmrc" or "pip" in text or "npm" in text:
                     findings.extend(scan_text_for_registry_redirects(text, str(path)))
-                if path.suffix.lower() in {".sh", ".bash", ".zsh", ".md", ".txt"}:
+                if suffix in {".sh", ".bash", ".zsh", ".md", ".txt"}:
                     findings.extend(scan_text_for_pipeline_taint(text, str(path)))
+                if suffix in {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh"}:
+                    findings.extend(scan_text_for_time_bombs(text, str(path)))
     return findings
