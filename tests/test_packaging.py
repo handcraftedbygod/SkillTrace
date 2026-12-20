@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -55,11 +57,15 @@ def test_sandbox_runtime_files_exist_for_packaging():
 
 
 def test_built_wheel_and_sdist_contents(tmp_path):
-    build = pytest.importorskip("build")
+    pytest.importorskip("build")
     out = tmp_path / "dist"
-    builder = build.ProjectBuilder(str(ROOT))
-    builder.build("sdist", str(out))
-    builder.build("wheel", str(out))
+    subprocess.run(
+        [sys.executable, "-m", "build", "--outdir", str(out)],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
     wheels = list(out.glob("*.whl"))
     sdists = list(out.glob("*.tar.gz"))
