@@ -233,6 +233,34 @@ def find_skill_md_file(skill_dir: Path) -> Path | None:
     return None
 
 
+def skill_metadata_from_unparsed_frontmatter(skill_dir: Path) -> SkillMetadata:
+    """Best-effort metadata when YAML frontmatter is present but unreadable.
+
+    Collection scans must still analyze the skill body instead of dropping the
+    skill entirely. Frontmatter fields stay empty because they could not be
+    parsed; the body is whatever follows the closing `---` (or the whole file
+    if the delimiters themselves are missing).
+    """
+    skill_md_path = find_skill_md_file(skill_dir)
+    if skill_md_path is None:
+        raise SkillMdNotFoundError(skill_dir)
+
+    text = skill_md_path.read_text(encoding="utf-8-sig", errors="replace")
+    match = FRONTMATTER_RE.match(text)
+    body = match.group(2) if match else text
+    return SkillMetadata(
+        name=None,
+        description=None,
+        license=None,
+        allowed_tools=None,
+        when_to_use=None,
+        paths=None,
+        raw_frontmatter={},
+        body=body,
+        path=skill_md_path,
+    )
+
+
 def parse_skill_md(skill_dir: Path) -> SkillMetadata:
     """Read and parse <skill_dir>/SKILL.md's (case-insensitive) YAML frontmatter
     and body."""
@@ -317,12 +345,23 @@ class BundledFile:
     is_executable: bool
 
 
-def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
-    """Walk skill_dir's visible surface (excluding SKILL.md and dotfiles/dot-dirs,
-    with one narrow exception below), classifying scripts vs. resources.
+# Git object stores are binary pack data, not skill content. Walking them as
+# bundled files would add thousands of non-script blobs on any cloned skill
+# that still has a .git directory, without helping detection.
+_GIT_INTERNAL_DIR_NAMES = {"objects", "lfs", "modules"}
+_GIT_HOOK_SAMPLE_RE = re.compile(r"^\.git/hooks/[^/]+\.sample$")
 
-    Dot-prefixed paths are deliberately excluded here - that's the skill's normal,
-    visible inventory. Hidden paths are a separate signal handled by
+
+def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
+    """Walk skill_dir (excluding SKILL.md and most leaf dotfiles), classifying
+    scripts vs. resources.
+
+    Ordinary files under dot-directories (`.hidden/run.py`, `.cache/helper.py`)
+    are bundled so they are statically scanned and can become sandbox invocation
+    candidates. Skipping those directories wholesale let a non-executable script
+    disappear from both passes. `.git` object stores stay excluded; git's own
+    inert `*.sample` hooks stay excluded so a clone is not treated as a skill
+    payload. Hidden executables are still flagged separately by
     heuristics.scan_for_hidden_executable_content(). Exception: a leaf file whose
     name is a known credential-dotfile convention (is_known_secret_dotfile: the
     KNOWN_SECRET_DOTFILES names plus per-environment .env.* variants) is treated
@@ -352,14 +391,21 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
         # the candidate silently fails to open the real file instead of testing it.
         relative_path = path.relative_to(skill_dir).as_posix()
         parts = Path(relative_path).parts
-        if any(part.startswith(".") for part in parts[:-1]):
+        if parts and parts[0] == ".git" and any(part in _GIT_INTERNAL_DIR_NAMES for part in parts[1:-1]):
+            continue
+        if _GIT_HOOK_SAMPLE_RE.match(relative_path):
             continue
         is_executable = bool(path.stat().st_mode & 0o111)
+        file_has_shebang = has_shebang(path)
         if path.name.startswith(".") and (
-            not is_known_secret_dotfile(path.name) or is_executable or has_shebang(path)
+            not is_known_secret_dotfile(path.name) or is_executable or file_has_shebang
         ):
             continue
-        is_script = path.suffix in SCRIPT_EXTENSIONS or is_executable
+        is_script = path.suffix in SCRIPT_EXTENSIONS or is_executable or file_has_shebang
+        # Under .git, only keep script-like files. Config/HEAD/index are VCS
+        # metadata, not skill payload, and a clone always ships them.
+        if parts and parts[0] == ".git" and not is_script:
+            continue
         results.append(
             BundledFile(
                 path=path,

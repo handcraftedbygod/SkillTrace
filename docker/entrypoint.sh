@@ -100,7 +100,10 @@ fi
 # now fails that step - acceptable, and closer to how a skill actually runs on
 # a user's machine; the failed step is still captured as an execve.
 set +e
-strace -f -tt -s 256 -e trace=execve,connect,openat -o /scratch/strace.log -u sandbox -- "$@"
+# -y annotates fds with resolved paths so a write/chmod after chdir still
+# shows the real target. The filter covers process execution (including
+# execveat), cwd changes, opens, network sends, and mutating file syscalls.
+strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,open,openat,openat2,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill -o /scratch/strace.log -u sandbox -- "$@"
 STRACE_EXIT=$?
 set -e
 

@@ -67,6 +67,7 @@ from sentinel.skillmd import (
     discover_bundled_files,
     discover_skill_directories,
     parse_skill_md,
+    skill_metadata_from_unparsed_frontmatter,
 )
 
 FAIL_THRESHOLD_CHOICES = ["low", "medium", "high", "critical"]
@@ -99,7 +100,7 @@ _SCAN_EXAMPLES = [
 _EXIT_CODES = [
     (0, "Success (no findings at/above --fail-threshold, or no threshold set)"),
     (1, "Findings at/above --fail-threshold"),
-    (2, "Could not resolve the skill source (bad path/URL), or every SKILL.md found failed to parse"),
+    (2, "Could not resolve the skill source (bad path/URL), or a SKILL.md frontmatter failed to parse"),
     (3, "Docker unavailable"),
     (4, "Sandbox error"),
     (5, "--semantic-review requested without ANTHROPIC_API_KEY set"),
@@ -345,6 +346,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             skill_dirs = [source_dir]
 
         reports = []
+        had_parse_error = False
         total = len(skill_dirs)
         total_files_scanned = 0
         # Deliberate pacing only makes sense where there's a live animation
@@ -393,6 +395,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         )
         with progress_cm as progress:
             for idx, skill_dir in enumerate(skill_dirs, start=1):
+                parse_error = None
                 if raw_directory_scan:
                     metadata = SkillMetadata(
                         name=None,
@@ -406,13 +409,26 @@ def _run_scan(args: argparse.Namespace) -> int:
                         path=skill_dir,
                     )
                 else:
+                    parse_error = None
                     try:
                         metadata = parse_skill_md(skill_dir)
-                    except (SkillMdNotFoundError, SkillMdParseError) as exc:
+                    except SkillMdNotFoundError as exc:
                         print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
                         if progress:
                             progress.skip(idx - 1)
                         continue
+                    except SkillMdParseError as exc:
+                        # Do not drop the skill: malformed YAML is an easy way to
+                        # hide a payload from a collection scan that still exits 0.
+                        # Analyze the raw body, emit a parse-error finding, and
+                        # fail the scan after reports are written.
+                        parse_error = str(exc)
+                        had_parse_error = True
+                        print_warning(
+                            stderr_console,
+                            f"malformed frontmatter in {skill_dir}: {exc}; scanning raw body",
+                        )
+                        metadata = skill_metadata_from_unparsed_frontmatter(skill_dir)
 
                 skill_label = metadata.name or skill_dir.name
                 bundled_files = bundled_files_by_dir[skill_dir]
@@ -460,6 +476,17 @@ def _run_scan(args: argparse.Namespace) -> int:
                             "against the raw directory contents, but there's no declared usage example "
                             "or metadata to sandbox-run or evaluate against.",
                             source="cli",
+                        )
+                    ]
+                elif parse_error:
+                    heuristic_findings = heuristic_findings + [
+                        Finding(
+                            category="skill_md_parse_error",
+                            severity=Severity.HIGH,
+                            summary="SKILL.md YAML frontmatter could not be parsed; the skill body "
+                            "was still scanned instead of being dropped from the report",
+                            detail=parse_error,
+                            source=str(metadata.path),
                         )
                     ]
                 candidates = build_invocation_candidates(skill_dir, bundled_files, metadata.body, args.invoke)
@@ -645,6 +672,14 @@ def _run_scan(args: argparse.Namespace) -> int:
                 )
                 continue
             print_comparison(stderr_console, report, compare_to_prior(report, prior))
+
+    if had_parse_error:
+        print_error(
+            stderr_console,
+            "one or more SKILL.md files had malformed YAML frontmatter; "
+            "those skills were scanned from the raw body, but the scan is incomplete",
+        )
+        return 2
 
     if args.fail_threshold:
         threshold = Severity(args.fail_threshold)
