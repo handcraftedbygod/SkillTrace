@@ -71,6 +71,22 @@ DECODE_CALL_NAMES = {
     "fromhex",
     "decompress",
 }
+DECODE_DOTTED_NAMES = {
+    "base64.b64decode",
+    "base64.urlsafe_b64decode",
+    "base64.decodebytes",
+    "base64.decodestring",
+    "binascii.unhexlify",
+    "codecs.decode",
+    "zlib.decompress",
+    "gzip.decompress",
+    "marshal.loads",
+    "pickle.loads",
+    "pickle.load",
+}
+EXEC_SINK_NAMES = {"eval", "exec", "compile", "__import__"}
+DYNAMIC_LOOKUP_BASES = {"__builtins__", "builtins", "os", "subprocess"}
+DESERIALIZE_SINKS = {"marshal.loads", "pickle.loads", "pickle.load"}
 
 JS_EVAL_DECODE_RE = re.compile(
     r"\beval\s*\([^)]*\b(atob|Buffer\.from\s*\([^)]*['\"]base64['\"])",
@@ -194,14 +210,56 @@ def scan_file_for_base64_blobs(path: Path, min_length: int = 200) -> list[Findin
     ]
 
 
+def _python_call_name(node: ast.Call) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        dotted = _dotted_name(func)
+        return dotted or func.attr
+    return None
+
+
 def _python_ast_has_decode_call(node: ast.AST) -> bool:
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Call):
-            func = sub.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-            if name in DECODE_CALL_NAMES:
-                return True
+        if isinstance(sub, ast.Call) and _is_decode_call(sub):
+            return True
     return False
+
+
+def _is_decode_call(node: ast.Call) -> bool:
+    name = _python_call_name(node)
+    if name in DECODE_DOTTED_NAMES:
+        return True
+    attr = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+    return attr in DECODE_CALL_NAMES
+
+
+def _is_exec_sink_call(node: ast.Call) -> str | None:
+    name = _python_call_name(node)
+    if name in EXEC_SINK_NAMES or (name and name.split(".")[-1] in EXEC_SINK_NAMES):
+        return name.split(".")[-1] if name else None
+    return None
+
+
+def _expr_uses_tainted_name(node: ast.AST, tainted: set[str]) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in tainted:
+            return True
+        if isinstance(sub, ast.Call) and _is_decode_call(sub):
+            return True
+    return False
+
+
+def _assign_target_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_assign_target_names(elt))
+        return names
+    return []
 
 
 def _scan_python_eval_exec_decode(path: Path, source: str) -> list[Finding]:
@@ -211,19 +269,95 @@ def _scan_python_eval_exec_decode(path: Path, source: str) -> list[Finding]:
     except SyntaxError:
         return findings
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func_name = getattr(node.func, "id", None)
-            if func_name in {"eval", "exec"} and _python_ast_has_decode_call(node):
-                findings.append(
-                    Finding(
-                        category="eval_exec_decode",
-                        severity=Severity.HIGH,
-                        summary=f"{func_name}() of decoded content in {path.name}",
-                        detail=f"line {getattr(node, 'lineno', '?')}",
-                        source=str(path),
-                    )
-                )
+    seen: set[tuple[str, int]] = set()
+
+    def add(summary: str, lineno: int) -> None:
+        key = (summary, lineno)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                category="eval_exec_decode",
+                severity=Severity.HIGH,
+                summary=summary,
+                detail=f"line {lineno}",
+                source=str(path),
+            )
+        )
+
+    def visit_body(body: list[ast.stmt], tainted: set[str]) -> None:
+        local_tainted = set(tainted)
+        for stmt in body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit_body(stmt.body, set(local_tainted))
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                visit_body(stmt.body, set(local_tainted))
+                continue
+            if isinstance(stmt, ast.Assign) and _expr_uses_tainted_name(stmt.value, local_tainted):
+                for target in stmt.targets:
+                    local_tainted.update(_assign_target_names(target))
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                if _expr_uses_tainted_name(stmt.value, local_tainted):
+                    local_tainted.update(_assign_target_names(stmt.target))
+            elif isinstance(stmt, ast.AugAssign) and _expr_uses_tainted_name(stmt.value, local_tainted):
+                local_tainted.update(_assign_target_names(stmt.target))
+
+            for node in ast.walk(stmt):
+                if not isinstance(node, ast.Call):
+                    continue
+                lineno = getattr(node, "lineno", 0)
+                sink = _is_exec_sink_call(node)
+                if sink and (
+                    _python_ast_has_decode_call(node)
+                    or any(_expr_uses_tainted_name(arg, local_tainted) for arg in node.args)
+                ):
+                    add(f"{sink}() of decoded content in {path.name}", lineno)
+                dotted = _python_call_name(node)
+                if dotted in DESERIALIZE_SINKS:
+                    add(f"{dotted}() of potentially executable content in {path.name}", lineno)
+                if isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
+                    base = node.args[0]
+                    base_name = None
+                    if isinstance(base, ast.Name):
+                        base_name = base.id
+                    elif isinstance(base, ast.Attribute):
+                        base_name = _dotted_name(base)
+                    attr_node = node.args[1] if len(node.args) > 1 else None
+                    attr_name = attr_node.value if isinstance(attr_node, ast.Constant) else None
+                    dangerous = {
+                        "eval", "exec", "compile", "__import__", "system", "popen",
+                        "Popen", "run", "call", "check_call", "check_output",
+                    }
+                    if base_name in DYNAMIC_LOOKUP_BASES and (
+                        attr_name is None or attr_name in dangerous
+                    ):
+                        add(
+                            f"dynamic getattr() on {base_name} in {path.name}",
+                            lineno,
+                        )
+
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    continue
+                # Nested statement bodies (if/for/while/with/try) are visited below.
+            if isinstance(stmt, ast.If):
+                visit_body(stmt.body, set(local_tainted))
+                visit_body(stmt.orelse, set(local_tainted))
+            elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                visit_body(stmt.body, set(local_tainted))
+                visit_body(stmt.orelse, set(local_tainted))
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                visit_body(stmt.body, set(local_tainted))
+            elif isinstance(stmt, ast.Try):
+                visit_body(stmt.body, set(local_tainted))
+                for handler in stmt.handlers:
+                    visit_body(handler.body, set(local_tainted))
+                visit_body(stmt.orelse, set(local_tainted))
+                visit_body(stmt.finalbody, set(local_tainted))
+
+    visit_body(tree.body, set())
     return findings
 
 
@@ -1156,6 +1290,18 @@ def _hidden_unicode_hit(line: str) -> str | None:
     return None
 
 
+_BACKSLASH_CONTINUATION_RE = re.compile(r"\\\n[ \t]*")
+_FENCED_SHELL_RE = re.compile(
+    r"```(?:bash|sh|zsh|shell|console)?\n(.*?)```",
+    re.DOTALL | re.IGNORECASE,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
+
+
+def _join_backslash_continuations(text: str) -> str:
+    return _BACKSLASH_CONTINUATION_RE.sub(" ", text)
+
+
 def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
     """Flag inline shell commands in prose (SKILL.md or a referenced .md/.txt
     file) - not a bundled script - that decode a blob into a shell, pipe a
@@ -1168,6 +1314,37 @@ def scan_text_for_prose_instructions(text: str, source: str) -> list[Finding]:
     # content - strip it before scanning so it isn't flagged, while one buried
     # mid-text still is.
     text = text.removeprefix("﻿")
+    findings.extend(_scan_prose_lines(text, source))
+    seen_extra = {(f.category, f.source, f.summary) for f in findings}
+
+    def _add_new(extra: list[Finding]) -> None:
+        for finding in extra:
+            key = (finding.category, finding.source, finding.summary)
+            if key in seen_extra:
+                continue
+            seen_extra.add(key)
+            findings.append(finding)
+
+    normalized = _join_backslash_continuations(text)
+    if normalized != text:
+        _add_new(_scan_prose_lines(normalized, source))
+
+    for match in _FENCED_SHELL_RE.finditer(text):
+        block = _join_backslash_continuations(match.group(1))
+        joined = " ".join(line.strip() for line in block.splitlines() if line.strip())
+        if joined:
+            _add_new(_scan_prose_lines(joined, source))
+
+    for match in _HTML_COMMENT_RE.finditer(text):
+        inner = match.group(1).strip()
+        if inner:
+            _add_new(_scan_prose_lines(_join_backslash_continuations(inner), source))
+
+    return findings
+
+
+def _scan_prose_lines(text: str, source: str) -> list[Finding]:
+    findings: list[Finding] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
         hit = _hidden_unicode_hit(line)
         if hit is not None:
@@ -1789,6 +1966,26 @@ def run_heuristics(
             metadata = None
 
     if metadata is not None:
+        if metadata.leading_html_comment:
+            findings.append(
+                Finding(
+                    category="skill_md_leading_html_comment",
+                    severity=Severity.MEDIUM,
+                    summary="SKILL.md starts with an HTML comment before its YAML frontmatter - "
+                    "content a human reviewer may miss, and a shape that used to hide the "
+                    "frontmatter block from the parser",
+                    source=str(metadata.path),
+                )
+            )
+        if metadata.frontmatter_warning:
+            findings.append(
+                Finding(
+                    category="skill_md_frontmatter_warning",
+                    severity=Severity.MEDIUM,
+                    summary=metadata.frontmatter_warning,
+                    source=str(metadata.path),
+                )
+            )
         # description/when_to_use are YAML frontmatter fields, not part of the
         # whole-file scan's line-by-line text above by coincidence alone - 
         # scanned explicitly and separately so a hit is attributable to the
