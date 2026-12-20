@@ -276,7 +276,17 @@ def test_entrypoint_trace_filter_covers_execveat_chdir_and_chmod():
     assert "chdir" in text
     assert "chmod" in text
     assert "unlink" in text
-    for syscall in ("execveat", "chdir", "chmod", "unlink", "rename", "write"):
+    for syscall in (
+        "execveat",
+        "chdir",
+        "chmod",
+        "unlink",
+        "rename",
+        "write",
+        "memfd_create",
+        "sendmmsg",
+        "io_uring_setup",
+    ):
         assert syscall in STRACE_TRACE_SYSCALLS
 
 
