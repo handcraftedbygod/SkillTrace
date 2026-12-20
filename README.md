@@ -95,7 +95,9 @@ Tagged releases are published from GitHub Actions with PyPI Trusted Publishing. 
 
 ```
 skilltrace scan ./my-skill
-skilltrace scan https://github.com/someone/some-skill
+skilltrace scan https://github.com/owner/repo
+skilltrace scan github:owner/repo
+skilltrace scan https://github.com/owner/repo/tree/main/skills/my-skill
 skilltrace scan ./my-skill --static          # no Docker needed
 skilltrace scan ./my-skill --html
 XAI_API_KEY=xai-... skilltrace scan ./my-skill --semantic-review

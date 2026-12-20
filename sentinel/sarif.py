@@ -167,6 +167,11 @@ def build_sarif(reports: list[Report]) -> dict:
                     }
                 },
                 "results": results,
+                **(
+                    {"properties": {"source": reports[0].source}}
+                    if reports and reports[0].source
+                    else {}
+                ),
             }
         ],
     }

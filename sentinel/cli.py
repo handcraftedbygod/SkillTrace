@@ -47,9 +47,15 @@ from sentinel.report import (
     render_json_multi,
     render_markdown_multi,
     sandbox_result_findings,
+    source_header,
 )
 from sentinel.pr_comment import render_pr_comment
 from sentinel.sarif import render_sarif
+from sentinel.remote import (
+    DEFAULT_CLONE_TIMEOUT_S,
+    fetch_compare_ref,
+    resolve_scan_target,
+)
 from sentinel.sandbox import (
     DIFFERENTIAL_CPUS,
     DIFFERENTIAL_ENV,
@@ -60,7 +66,6 @@ from sentinel.sandbox import (
     SentinelError,
     build_invocation_candidates,
     ensure_docker_available,
-    resolve_skill_source,
     run_skill_in_sandbox,
     select_invocation_candidates,
 )
@@ -105,7 +110,8 @@ STATIC_ANIMATION_BUDGET_S = 2.0
 _SCAN_EXAMPLES = [
     ("skilltrace scan ./my-skill", "scan a local skill directory"),
     ("skilltrace scan ./my-skill --static", "static-only, no Docker required"),
-    ("skilltrace scan <git-url>", "scan a skill (or a whole collection repo) from git"),
+    ("skilltrace scan https://github.com/owner/repo", "scan a skill or collection from a git URL"),
+    ("skilltrace scan github:owner/repo", "scan a GitHub repo by shorthand"),
     ("skilltrace scan ./my-skill --fail-threshold high", "exit non-zero for CI gating"),
     ("skilltrace scan ./my-skill --json -o report.json", "machine-readable output to a file"),
     ("skilltrace scan ./my-skill --sarif -o skilltrace.sarif", "SARIF for GitHub code scanning / CI"),
@@ -257,7 +263,10 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         action=_make_scan_help_action(make_console(stderr=False, no_color=no_color)),
         help="show this help message and exit",
     )
-    scan.add_argument("path_or_url", help="Local path to a skill directory, or a git URL")
+    scan.add_argument(
+        "path_or_url",
+        help="Local path to a skill directory, a git URL, or github:owner/repo shorthand",
+    )
 
     behavior = scan.add_argument_group("Scan behavior")
     behavior.add_argument("--invoke", metavar="CMD", help="An explicit command to run inside the sandbox")
@@ -267,6 +276,19 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         help="Allow real network egress instead of the DNS/TLS sinkhole (no decrypted traffic visibility this run)",
     )
     behavior.add_argument("--timeout", type=int, default=60, help="Per-invocation sandbox timeout in seconds")
+    behavior.add_argument(
+        "--ref",
+        metavar="REF",
+        default=None,
+        help="Branch, tag, or commit SHA to clone when the scan target is a remote git URL",
+    )
+    behavior.add_argument(
+        "--clone-timeout",
+        type=int,
+        default=DEFAULT_CLONE_TIMEOUT_S,
+        metavar="SECONDS",
+        help=f"Timeout for cloning a remote git URL (default: {DEFAULT_CLONE_TIMEOUT_S})",
+    )
     behavior.add_argument(
         "--no-time-accel",
         action="store_true",
@@ -405,16 +427,33 @@ def _run_scan(args: argparse.Namespace) -> int:
             print_error(stderr_console, str(exc))
             return 5
 
-    with tempfile.TemporaryDirectory(prefix="skilltrace-") as tmpdir:
+    tmp = tempfile.TemporaryDirectory(prefix="skilltrace-")
+    clone_root = None
+    remote_source = None
+    try:
+        tmpdir = tmp.name
         try:
             # For a git URL this is a real `git clone`, which can take several
             # seconds with otherwise zero feedback - the same "silent wait"
             # problem the sandbox spinner solves, just earlier in the pipeline.
             with busy_status(stderr_console, "Resolving skill source...", quiet=args.quiet):
-                source_dir = resolve_skill_source(args.path_or_url, Path(tmpdir))
+                resolved = resolve_scan_target(
+                    args.path_or_url,
+                    Path(tmpdir),
+                    ref=getattr(args, "ref", None),
+                    clone_timeout=getattr(args, "clone_timeout", DEFAULT_CLONE_TIMEOUT_S),
+                )
+                source_dir = resolved.path
+                clone_root = resolved.clone_root
+                remote_source = resolved.source
         except SentinelError as exc:
             print_error(stderr_console, str(exc))
             return 2
+
+        if remote_source and not args.quiet:
+            header = source_header(remote_source)
+            if header:
+                stderr_console.print(header, style="dim")
 
         # Most sources are a single skill (SKILL.md at source_dir's own root).
         # Some are collections - one repo bundling many skills, each in its own
@@ -756,6 +795,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                     semantic_review_ran,
                     sandbox_ran=sandbox_results is not None,
                     coverage=coverage,
+                    source=remote_source,
                 )
                 if policy is not None:
                     report.findings = apply_policy(report.findings, policy)
@@ -825,31 +865,44 @@ def _run_scan(args: argparse.Namespace) -> int:
             print_error(stderr_console, f"No valid SKILL.md could be parsed under {source_dir}")
             return 2
 
-    comparisons = []
-    if args.compare_to:
-        try:
-            with tempfile.TemporaryDirectory(prefix="skilltrace-compare-") as compare_tmp:
-                scan_path = Path(args.path_or_url)
-                git_cwd = scan_path if scan_path.is_dir() else Path.cwd()
-                prior_reports = load_compare_baseline(
-                    args.compare_to, Path(compare_tmp), git_cwd=git_cwd
-                )
-        except SentinelError as exc:
-            print_error(stderr_console, str(exc))
-            return 6
-        matches = match_prior_reports(reports, prior_reports)
-        for i, report in enumerate(reports):
-            prior = matches.get(i)
-            if prior is None:
-                label = report.skill_name or report.skill_path
-                stderr_console.print(
-                    f"{label}: no prior scan found in {args.compare_to} - nothing to compare.", style="dim"
-                )
-                continue
-            comparison = compare_to_prior(report, prior)
-            report.comparison = comparison.to_dict()
-            comparisons.append(comparison)
-            print_comparison(stderr_console, report, comparison)
+        comparisons = []
+        if args.compare_to:
+            try:
+                with tempfile.TemporaryDirectory(prefix="skilltrace-compare-") as compare_tmp:
+                    scan_path = Path(args.path_or_url)
+                    compare_spec = Path(args.compare_to)
+                    if clone_root is not None:
+                        git_cwd = clone_root
+                        if not compare_spec.is_file() and not compare_spec.is_dir():
+                            fetch_compare_ref(
+                                clone_root,
+                                args.compare_to,
+                                timeout_s=getattr(args, "clone_timeout", DEFAULT_CLONE_TIMEOUT_S),
+                            )
+                    else:
+                        git_cwd = scan_path if scan_path.is_dir() else Path.cwd()
+                    prior_reports = load_compare_baseline(
+                        args.compare_to, Path(compare_tmp), git_cwd=git_cwd
+                    )
+            except SentinelError as exc:
+                print_error(stderr_console, str(exc))
+                return 6
+            matches = match_prior_reports(reports, prior_reports)
+            for i, report in enumerate(reports):
+                prior = matches.get(i)
+                if prior is None:
+                    label = report.skill_name or report.skill_path
+                    stderr_console.print(
+                        f"{label}: no prior scan found in {args.compare_to} - nothing to compare.",
+                        style="dim",
+                    )
+                    continue
+                comparison = compare_to_prior(report, prior)
+                report.comparison = comparison.to_dict()
+                comparisons.append(comparison)
+                print_comparison(stderr_console, report, comparison)
+    finally:
+        tmp.cleanup()
 
     if getattr(args, "json_output", None):
         Path(args.json_output).write_text(render_json_multi(reports), encoding="utf-8")

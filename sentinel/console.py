@@ -38,6 +38,7 @@ from sentinel.report import (
     correlation_findings,
     risk_guidance,
     sandbox_had_no_entrypoint,
+    source_header,
 )
 
 SEVERITY_STYLE = {
@@ -455,6 +456,9 @@ def _scan_summary_grid(report: Report) -> Table:
 
 
 def print_report(console: Console, report: Report) -> None:
+    header = source_header(report.source)
+    if header:
+        console.print(header, style="dim")
     console.print(report.skill_name or report.skill_path, style="bold")
     if report.skill_description:
         console.print(report.skill_description, style="dim")
