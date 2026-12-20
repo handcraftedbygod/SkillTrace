@@ -35,6 +35,7 @@ from sentinel.report import (
     Report,
     ReportComparison,
     collection_risk,
+    correlation_findings,
     risk_guidance,
     sandbox_had_no_entrypoint,
 )
@@ -508,6 +509,12 @@ def print_summary_table(console: Console, reports: list[Report]) -> None:
         remaining = len(real_findings) - len(shown)
         if remaining > 0:
             console.print(f"...and {remaining} more finding(s) for {worst.skill_name or worst.skill_path} - see the full report.", style="dim")
+
+    correlated = correlation_findings(reports)
+    if correlated:
+        console.print()
+        console.print("Collection correlation", style="bold")
+        console.print(_findings_table(correlated))
 
 
 def file_link(path: str) -> Text:
