@@ -20,11 +20,15 @@ from sentinel.sandbox import (
     DnsQuery,
     SandboxRunResult,
     SentinelError,
+    is_fileless_exec,
     resolved_open_path,
     strace_connect_events,
+    strace_evasion_probe_events,
+    strace_honeyfile_events,
     strace_notable_execve_events,
     strace_notable_mutation_events,
     strace_notable_openat_events,
+    strace_slept,
     _execve_path,
 )
 from sentinel.skillmd import SkillMetadata, normalize_allowed_tools
@@ -65,6 +69,8 @@ STATIC_FINDING_CATEGORIES = (
     "supply_chain_loader_indicator",
     "hook_sandbox_disable",
     "skill_md_parse_error",
+    "skill_md_leading_html_comment",
+    "skill_md_frontmatter_warning",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -107,10 +113,17 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "out_of_scope_file_access": (Confidence.HIGH, "T1005"),
     "out_of_scope_file_mutation": (Confidence.HIGH, "T1222"),
     "skill_md_parse_error": (Confidence.HIGH, ""),
+    "skill_md_leading_html_comment": (Confidence.HIGH, "T1027"),
+    "skill_md_frontmatter_warning": (Confidence.HIGH, ""),
     "unexpected_subprocess": (Confidence.HIGH, "T1059"),
     "differential_behavior_change": (Confidence.MEDIUM, "T1497"),
     "network_connection": (Confidence.LOW, "T1071"),
     "semantic_review": (Confidence.MEDIUM, ""),
+    "fileless_exec": (Confidence.HIGH, "T1620"),
+    "sandbox_evasion_probe": (Confidence.HIGH, "T1497"),
+    "honeyfile_access": (Confidence.HIGH, "T1552.001"),
+    "io_uring_use": (Confidence.HIGH, "T1055"),
+    "process_injection_syscall": (Confidence.HIGH, "T1055"),
 }
 
 # Plain-language names for what each category means, used to tell a reader
@@ -144,6 +157,8 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "out_of_scope_file_access": "file access outside the skill's own directory",
     "out_of_scope_file_mutation": "a file change outside the skill's own directory",
     "skill_md_parse_error": "unreadable SKILL.md YAML frontmatter",
+    "skill_md_leading_html_comment": "an HTML comment hiding content before SKILL.md frontmatter",
+    "skill_md_frontmatter_warning": "a SKILL.md frontmatter block that could not be parsed",
     "unexpected_subprocess": "an unexpected subprocess",
     "tls_handshake_failed": "a failed TLS handshake (possible certificate pinning)",
     "sandbox_timeout": "a sandbox timeout",
@@ -152,6 +167,11 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "no_skill_md": "no SKILL.md found",
     "differential_behavior_change": "behavior that changed under different sandbox conditions",
     "semantic_review": "a concern flagged by semantic instruction review",
+    "fileless_exec": "fileless execution via memfd or execveat AT_EMPTY_PATH",
+    "sandbox_evasion_probe": "a read of a sandbox fingerprint file",
+    "honeyfile_access": "a read of a decoy credential file",
+    "io_uring_use": "io_uring syscalls that bypass ordinary tracing",
+    "process_injection_syscall": "ptrace or process memory access",
 }
 
 # Below this many near-identical findings (same directory for file opens, same
@@ -286,14 +306,25 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
         return findings
 
     if result.timed_out:
+        stalled = strace_slept(result.strace_events)
         findings.append(
             Finding(
                 category="sandbox_timeout",
                 severity=Severity.MEDIUM,
-                summary=f"`{result.invocation}` did not finish within the sandbox timeout",
+                summary=f"`{result.invocation}` did not finish within the sandbox timeout"
+                + (" after the process slept or stalled" if stalled else ""),
                 source=source,
             )
         )
+        if stalled:
+            findings.append(
+                Finding(
+                    category="sandbox_evasion_probe",
+                    severity=Severity.MEDIUM,
+                    summary=f"`{result.invocation}` slept or stalled until the sandbox timeout",
+                    source=source,
+                )
+            )
     elif not result.strace_events:
         # Zero events at all (not even the traced process's own execve) almost
         # always means the trace never actually captured anything - a broken
@@ -462,6 +493,92 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
                 source=source,
             )
         )
+    elif raw_connects:
+        extra = [
+            event
+            for event in raw_connects
+            if "AF_UNIX" in event.raw_args
+            or not any(f"htons({port})" in event.raw_args for port in (80, 443))
+        ]
+        if extra:
+            findings.append(
+                Finding(
+                    category="network_connection",
+                    severity=Severity.MEDIUM,
+                    summary=f"{len(extra)} outbound connection attempt(s) outside HTTP/HTTPS "
+                    "or over a Unix socket",
+                    source=source,
+                )
+            )
+
+    for event in result.strace_events:
+        if is_fileless_exec(event):
+            findings.append(
+                Finding(
+                    category="fileless_exec",
+                    severity=Severity.CRITICAL,
+                    summary="Fileless execution observed (memfd_create or execveat AT_EMPTY_PATH)",
+                    detail=event.raw_args,
+                    source=source,
+                )
+            )
+            break
+
+    probes = strace_evasion_probe_events(result.strace_events)
+    if probes:
+        paths = sorted({path for _, path in probes})
+        findings.append(
+            Finding(
+                category="sandbox_evasion_probe",
+                severity=Severity.HIGH,
+                summary="Read a sandbox fingerprint path: " + ", ".join(paths),
+                source=source,
+            )
+        )
+
+    honey = strace_honeyfile_events(result.strace_events)
+    if honey:
+        paths = sorted({path for _, path in honey})
+        findings.append(
+            Finding(
+                category="honeyfile_access",
+                severity=Severity.HIGH,
+                summary="Read a decoy credential file: " + ", ".join(paths),
+                source=source,
+            )
+        )
+
+    io_uring = [
+        event
+        for event in result.strace_events
+        if event.syscall in {"io_uring_setup", "io_uring_enter", "io_uring_register"}
+        and not event.result.startswith("-1")
+    ]
+    if io_uring:
+        findings.append(
+            Finding(
+                category="io_uring_use",
+                severity=Severity.HIGH,
+                summary=f"Used {io_uring[0].syscall}, which can bypass ordinary socket tracing",
+                source=source,
+            )
+        )
+
+    injection = [
+        event
+        for event in result.strace_events
+        if event.syscall in {"ptrace", "process_vm_readv", "process_vm_writev"}
+        and not event.result.startswith("-1")
+    ]
+    if injection:
+        findings.append(
+            Finding(
+                category="process_injection_syscall",
+                severity=Severity.HIGH,
+                summary=f"Called {injection[0].syscall} against another process",
+                source=source,
+            )
+        )
 
     return findings
 
@@ -551,6 +668,7 @@ class Report:
     semantic_review_ran: bool = False
     sandbox_ran: bool = False
     allowed_tools: list[str] = field(default_factory=list)
+    coverage: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -564,6 +682,7 @@ class Report:
             "semantic_review_ran": self.semantic_review_ran,
             "sandbox_ran": self.sandbox_ran,
             "allowed_tools": self.allowed_tools,
+            "coverage": self.coverage,
             "findings": [f.to_dict() for f in self.findings],
         }
 
@@ -747,6 +866,7 @@ def build_report(
     invocations: list[str],
     semantic_review_ran: bool = False,
     sandbox_ran: bool = False,
+    coverage: dict | None = None,
 ) -> Report:
     all_findings = list(heuristic_findings)
     for result in sandbox_results or []:
@@ -768,6 +888,7 @@ def build_report(
         semantic_review_ran=semantic_review_ran,
         sandbox_ran=sandbox_ran,
         allowed_tools=normalize_allowed_tools(metadata.allowed_tools),
+        coverage=coverage or {},
     )
 
 
@@ -794,6 +915,7 @@ def render_markdown(report: Report) -> str:
     lines.append("")
     lines.append(f"**Invocations attempted:** {', '.join(f'`{i}`' for i in report.invocations) or '(none)'}")
     lines.append("")
+    lines.extend(_coverage_markdown(report.coverage))
     lines.append(
         f"**Pre-authorized tools (allowed-tools):** "
         f"{', '.join(f'`{t}`' for t in report.allowed_tools) or '(none declared)'}"
@@ -878,6 +1000,39 @@ def render_markdown(report: Report) -> str:
         lines.append("")
 
     return "\n".join(lines)
+
+
+def _coverage_markdown(coverage: dict) -> list[str]:
+    if not coverage:
+        return []
+    lines = ["## Coverage", ""]
+    lines.append(f"- Skills parsed: {coverage.get('skills_parsed', 0)}")
+    executed = coverage.get("scripts_executed") or []
+    skipped = coverage.get("scripts_skipped") or []
+    truncated = coverage.get("scripts_truncated") or []
+    unsupported = coverage.get("unsupported_runtimes") or []
+    lines.append(f"- Scripts executed: {len(executed)}")
+    lines.append(f"- Scripts skipped: {len(skipped)}")
+    lines.append(f"- Scripts truncated: {len(truncated)}")
+    lines.append(f"- Unsupported runtimes: {len(unsupported)}")
+    lines.append(f"- Timeouts: {coverage.get('timeouts', 0)}")
+    if skipped:
+        for item in skipped:
+            path = item.get("path") or item.get("candidate") or item
+            reason = item.get("reason", "skipped") if isinstance(item, dict) else "skipped"
+            lines.append(f"  - skipped `{path}` ({reason})")
+    if truncated:
+        for item in truncated:
+            candidate = item.get("candidate") or item.get("path") or item
+            reason = item.get("reason", "truncated") if isinstance(item, dict) else "truncated"
+            lines.append(f"  - truncated `{candidate}` ({reason})")
+    if unsupported:
+        for item in unsupported:
+            path = item.get("path", item) if isinstance(item, dict) else item
+            runtime = item.get("runtime", "?") if isinstance(item, dict) else "?"
+            lines.append(f"  - unsupported `{path}` ({runtime})")
+    lines.append("")
+    return lines
 
 
 def render_json_multi(reports: list[Report]) -> str:
@@ -1044,8 +1199,24 @@ def _report_body_html(report: Report) -> str:
         f'<p class="description">{html.escape(risk_guidance(report))}</p>'
         f'<p class="invocations">Invocations attempted: {invocations}</p>'
         f'<p class="invocations">Pre-authorized tools (allowed-tools): {allowed_tools}</p>'
+        f"{_coverage_html(report.coverage)}"
         f"{''.join(sections)}"
     )
+
+
+def _coverage_html(coverage: dict) -> str:
+    if not coverage:
+        return ""
+    items = [
+        f"Skills parsed: {html.escape(str(coverage.get('skills_parsed', 0)))}",
+        f"Scripts executed: {len(coverage.get('scripts_executed') or [])}",
+        f"Scripts skipped: {len(coverage.get('scripts_skipped') or [])}",
+        f"Scripts truncated: {len(coverage.get('scripts_truncated') or [])}",
+        f"Unsupported runtimes: {len(coverage.get('unsupported_runtimes') or [])}",
+        f"Timeouts: {html.escape(str(coverage.get('timeouts', 0)))}",
+    ]
+    body = "".join(f"<li>{item}</li>" for item in items)
+    return f'<section><h3>Coverage</h3><ul class="invocations">{body}</ul></section>'
 
 
 def _masthead_html(reports: list[Report]) -> str:
