@@ -10,8 +10,13 @@ from pathlib import Path
 import yaml
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n?(.*)", re.DOTALL)
+# A top `---` block that never closes, or whose YAML is otherwise unreachable
+# because something sits in front of the opener, used to be treated as
+# "no frontmatter" with no warning.
+FRONTMATTER_OPEN_RE = re.compile(r"\A---\s*(?:\n|$)")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
-SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".rb", ".pl"}
+SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl"}
 
 USAGE_HEADING_RE = re.compile(r"^#{1,6}\s*(usage|examples?)\b", re.IGNORECASE)
 FENCED_CODE_RE = re.compile(r"```(?:[\w+-]*)\n(.*?)```", re.DOTALL)
@@ -95,6 +100,47 @@ def has_shebang(path: Path) -> bool:
         return False
 
 
+# Interpreters the sandbox image actually ships. Anything else is recorded as
+# an unsupported runtime instead of being silently dropped.
+SANDBOX_INTERPRETERS = {"python3", "node", "bash", "sh"}
+_SHEBANG_INTERPRETER_RE = re.compile(
+    r"^#!\s*(?:/usr/bin/env\s+(?:-S\s+)?)?(?:\S*/)?([A-Za-z0-9._+-]+)"
+)
+_INTERPRETER_ALIASES = {
+    "python": "python3",
+    "python3": "python3",
+    "node": "node",
+    "nodejs": "node",
+    "bash": "bash",
+    "sh": "sh",
+    "dash": "sh",
+    "zsh": "bash",
+}
+
+
+def read_shebang_interpreter(path: Path) -> str | None:
+    """Return the interpreter named on a script's shebang line, if any.
+
+    `#!/usr/bin/env python3` and `#!/usr/bin/python3` both resolve to
+    `python3`. Unknown names (ruby, perl, ...) are returned as-is so the
+    caller can record them as unsupported rather than guessing.
+    """
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            first = fh.readline()
+    except OSError:
+        return None
+    if not first.startswith("#!"):
+        return None
+    match = _SHEBANG_INTERPRETER_RE.match(first.strip())
+    if not match:
+        return None
+    raw = match.group(1)
+    if raw.startswith("python"):
+        return "python3"
+    return _INTERPRETER_ALIASES.get(raw, raw)
+
+
 class SkillMdNotFoundError(Exception):
     """Raised when a candidate skill directory has no SKILL.md."""
 
@@ -147,6 +193,8 @@ class SkillMetadata:
     raw_frontmatter: dict
     body: str
     path: Path
+    leading_html_comment: bool = False
+    frontmatter_warning: str | None = None
 
 
 def _split_tool_tokens(text: str) -> list[str]:
@@ -246,8 +294,9 @@ def skill_metadata_from_unparsed_frontmatter(skill_dir: Path) -> SkillMetadata:
         raise SkillMdNotFoundError(skill_dir)
 
     text = skill_md_path.read_text(encoding="utf-8-sig", errors="replace")
-    match = FRONTMATTER_RE.match(text)
-    body = match.group(2) if match else text
+    prepared, leading_html_comment, warning = _prepare_skill_md_text(text)
+    match = FRONTMATTER_RE.match(prepared)
+    body = match.group(2) if match else prepared
     return SkillMetadata(
         name=None,
         description=None,
@@ -258,7 +307,29 @@ def skill_metadata_from_unparsed_frontmatter(skill_dir: Path) -> SkillMetadata:
         raw_frontmatter={},
         body=body,
         path=skill_md_path,
+        leading_html_comment=leading_html_comment,
+        frontmatter_warning=warning,
     )
+
+
+def _prepare_skill_md_text(text: str) -> tuple[str, bool, str | None]:
+    """Strip leading blank lines (and leading HTML comments) so a `---` opener
+    is still recognized. Returns (prepared_text, leading_html_comment, warning).
+    """
+    leading_html_comment = False
+    rest = text.lstrip(" \t\r\n")
+    if rest.startswith("<!--"):
+        leading_html_comment = True
+        while rest.startswith("<!--"):
+            end = rest.find("-->")
+            if end == -1:
+                break
+            rest = rest[end + 3 :].lstrip(" \t\r\n")
+
+    warning = None
+    if FRONTMATTER_OPEN_RE.match(rest) and FRONTMATTER_RE.match(rest) is None:
+        warning = "SKILL.md starts with a --- frontmatter block that could not be parsed"
+    return rest, leading_html_comment, warning
 
 
 def parse_skill_md(skill_dir: Path) -> SkillMetadata:
@@ -269,7 +340,8 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
         raise SkillMdNotFoundError(skill_dir)
 
     text = skill_md_path.read_text(encoding="utf-8-sig", errors="replace")
-    match = FRONTMATTER_RE.match(text)
+    prepared, leading_html_comment, warning = _prepare_skill_md_text(text)
+    match = FRONTMATTER_RE.match(prepared)
 
     if match is None:
         # No frontmatter delimiters at all - tolerate it as metadata-less.
@@ -281,8 +353,10 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
             when_to_use=None,
             paths=None,
             raw_frontmatter={},
-            body=text,
+            body=prepared if (leading_html_comment or prepared != text) else text,
             path=skill_md_path,
+            leading_html_comment=leading_html_comment,
+            frontmatter_warning=warning,
         )
 
     frontmatter_text, body = match.group(1), match.group(2)
@@ -308,6 +382,8 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
         raw_frontmatter=raw_frontmatter,
         body=body,
         path=skill_md_path,
+        leading_html_comment=leading_html_comment,
+        frontmatter_warning=warning,
     )
 
 
