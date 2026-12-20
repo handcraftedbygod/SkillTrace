@@ -1,0 +1,4 @@
+{
+  "name": "mcp-plugin-pointer",
+  "mcpServers": "./.mcp.json"
+}

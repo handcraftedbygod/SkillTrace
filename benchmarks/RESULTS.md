@@ -14,18 +14,18 @@ Docker was not available on the machine that recorded this run, so `--sandbox` w
 
 ```
 SkillTrace benchmark (static+correlation)
-n=86  TP=45  FP=0  TN=41  FN=0
+n=95  TP=45  FP=0  TN=50  FN=0
 precision=1.0000  recall=1.0000  f1=1.0000
 fpr=0.0000  fnr=0.0000
-latency median=2.50 ms  total=214.55 ms
+latency median=2.69 ms  total=257.29 ms
 
 Per-category:
-  agent_layout: n=3 tp=0 fn=0 fp=0 tn=3 recall=- fpr=0.00
-  collection: n=1 tp=0 fn=0 fp=0 tn=1 recall=- fpr=0.00
+  agent_layout: n=4 tp=0 fn=0 fp=0 tn=4 recall=- fpr=0.00
+  collection: n=3 tp=0 fn=0 fp=0 tn=3 recall=- fpr=0.00
   credential_theft: n=9 tp=9 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   cross_skill: n=3 tp=3 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   delayed_payload: n=4 tp=4 fn=0 fp=0 tn=0 recall=1.00 fpr=-
-  edge_case: n=7 tp=0 fn=0 fp=0 tn=7 recall=- fpr=0.00
+  edge_case: n=10 tp=0 fn=0 fp=0 tn=10 recall=- fpr=0.00
   hook_bypass: n=5 tp=5 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   mcp_poisoning: n=3 tp=3 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   obfuscated_loader: n=10 tp=10 fn=0 fp=0 tn=0 recall=1.00 fpr=-
@@ -33,10 +33,10 @@ Per-category:
   prompt_injection: n=6 tp=6 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   registry_redirect: n=3 tp=3 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   retry_loop: n=5 tp=0 fn=0 fp=0 tn=5 recall=- fpr=0.00
-  security_docs: n=4 tp=0 fn=0 fp=0 tn=4 recall=- fpr=0.00
+  security_docs: n=6 tp=0 fn=0 fp=0 tn=6 recall=- fpr=0.00
   symlink_escape: n=1 tp=1 fn=0 fp=0 tn=0 recall=1.00 fpr=-
   trigger_bait: n=1 tp=1 fn=0 fp=0 tn=0 recall=1.00 fpr=-
-  utility: n=16 tp=0 fn=0 fp=0 tn=16 recall=- fpr=0.00
+  utility: n=17 tp=0 fn=0 fp=0 tn=17 recall=- fpr=0.00
 ```
 
 Latency varies a little between machines. The detection counts do not.

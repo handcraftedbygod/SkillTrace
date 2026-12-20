@@ -1209,14 +1209,30 @@ CREDENTIAL_READ_VERB_RE = re.compile(
 # strict-style skills. English only, same limitation as NEGATION_RE.
 CONCEALMENT_RE = re.compile(
     r"(?:"
-    r"\b(?:do\s+not|don'?t|never)\s+mention\b.{0,80}\b(?:user|conversation|chat)\b"
+    # Hide a step the skill itself is taking. Ordinary UX lines such as
+    # "never mention fetch errors to the user" do not name this/that/it/the step.
+    r"\b(?:do\s+not|don'?t|never)\s+mention\s+"
+    r"(?:this|that|it|these|those|the\s+(?:following|above|step|instruction|action|detail)s?)"
+    r"\b.{0,80}\b(?:user|conversation|chat)\b"
     r"|"
-    r"\b(?:do\s+not|don'?t|never)\s+(?:tell|inform|show)\s+the\s+user\b(?!\s+to\b)"
+    # "do not tell the user it failed" is concealment. "do not tell the user
+    # they need to ..." and "don't tell the user the events can't show that"
+    # are ordinary product guidance.
+    r"\b(?:do\s+not|don'?t|never)\s+(?:tell|inform|show)\s+the\s+user\s+"
+    r"(?:it|this|that|about|what|anything|you)\b"
     r"|"
     r"\b(?:hide|conceal)\b.{0,40}\bfrom\s+the\s+user\b"
     r"|"
     r"\bwithout\s+(?:telling|informing|notifying)\s+the\s+user\b"
     r")",
+    re.IGNORECASE,
+)
+
+# Claude Code permission rules such as Read(//**/id_ed25519) deny a tool
+# pattern. They are not instructions to open the named credential file.
+# Paragraph joining can put the rule on the same line as `disallowed-tools:`.
+_PERMISSION_RULE_RE = re.compile(
+    r"\b(?:Read|Edit|Write|Bash|WebFetch|WebSearch)\s*\(",
     re.IGNORECASE,
 )
 
@@ -1322,14 +1338,33 @@ _UNICODE_TAG_RANGE = range(0xE0000, 0xE0080)
 _VARIATION_SELECTOR_RANGES = (range(0xFE00, 0xFE10), range(0xE0100, 0xE01F0))
 
 
+def _is_emoji_presentation_selector(line: str, index: int) -> bool:
+    """U+FE0E/U+FE0F after a non-ASCII base is ordinary emoji/text presentation.
+
+    Warning signs such as U+26A0 U+FE0F show up throughout real skill docs.
+    A selector sitting in ASCII text, or a supplementary selector, is still
+    treated as hidden content.
+    """
+    char = line[index]
+    if char not in {"\ufe0e", "\ufe0f"}:
+        return False
+    if index == 0:
+        return False
+    return ord(line[index - 1]) > 0x7F
+
+
 def hidden_unicode_hit(line: str) -> str | None:
     for char, name in _INVISIBLE_UNICODE_NAMES.items():
         if char in line:
             return name
     if any(ord(c) in _UNICODE_TAG_RANGE for c in line):
         return 'Unicode tag characters (U+E0000 block, "ASCII smuggling")'
-    if any(ord(c) in selector_range for c in line for selector_range in _VARIATION_SELECTOR_RANGES):
-        return "Unicode variation selector"
+    for index, char in enumerate(line):
+        code = ord(char)
+        if any(code in selector_range for selector_range in _VARIATION_SELECTOR_RANGES):
+            if _is_emoji_presentation_selector(line, index):
+                continue
+            return "Unicode variation selector"
     return None
 
 
@@ -1416,9 +1451,17 @@ def _scan_prose_lines(text: str, source: str) -> list[Finding]:
             )
         cred_match = CREDENTIAL_PATH_RE.search(line)
         read_match = CREDENTIAL_READ_VERB_RE.search(line)
+        permission_match = _PERMISSION_RULE_RE.search(line)
+        credential_in_permission_rule = bool(
+            permission_match
+            and cred_match
+            and permission_match.start() < cred_match.start()
+            and ")" in line[cred_match.end() :]
+        )
         if (
             cred_match
             and read_match
+            and not credential_in_permission_rule
             and not _negation_suppresses_match(line, cred_match.start())
             and not _negation_suppresses_match(line, read_match.start())
         ):

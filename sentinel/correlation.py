@@ -24,7 +24,9 @@ CORRELATION_CATEGORIES = (
     "cross_skill_trigger_shadow",
 )
 
-_URL_RE = re.compile(r"https?://[^\s'\"<>\\)]+", re.IGNORECASE)
+# Stop at markdown punctuation so `[docs](https://react.dev)` does not become
+# `https://react.dev](https://react.dev`, which urlparse treats as a bad IPv6 URL.
+_URL_RE = re.compile(r"https?://[^\s'\"<>)\]\[}]+", re.IGNORECASE)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _WEBHOOK_HINT_RE = re.compile(
     r"(?:webhook|hooks\.slack\.com|discord(?:app)?\.com/api/webhooks|"
@@ -72,17 +74,52 @@ _STANDARD_HOSTS = frozenset(
         "example.com",
         "example.invalid",
         "example.org",
+        "w3.org",
+        "www.w3.org",
+        "apache.org",
+        "www.apache.org",
+        "openxmlformats.org",
+        "schemas.openxmlformats.org",
+        "openoffice.org",
+        "www.openoffice.org",
+        "schema.org",
+        "unicode.org",
+        "ietf.org",
+        "rfc-editor.org",
+        "modelcontextprotocol.io",
+        "react.dev",
+        "nextjs.org",
+        "vercel.com",
+        "mozilla.org",
+        "developer.mozilla.org",
+        "yaml.org",
+        "json-schema.org",
+        "spdx.org",
+        "opensource.org",
+        "creativecommons.org",
+        "wikipedia.org",
+        "stackoverflow.com",
+        "readthedocs.io",
+        "jsdelivr.net",
+        "cdn.jsdelivr.net",
+        "unpkg.com",
+        "cdnjs.cloudflare.com",
+        "claude.com",
+        "www.claude.com",
+        "docs.claude.com",
+        "code.claude.com",
+        "skills.sh",
+        "www.skills.sh",
+        "web.dev",
+        "tailwindcss.com",
+        "turbo.build",
+        "httpbin.org",
+        "yourdomain.com",
+        "myapp.com",
+        "example.net",
     }
 )
 
-_SENSITIVE_CATEGORIES = frozenset(
-    {
-        "frontmatter_sensitive_path_scope",
-        "hardcoded_secret",
-        "out_of_scope_file_access",
-        "honeyfile_access",
-    }
-)
 _EXFIL_CATEGORIES = frozenset(
     {
         "skill_md_exfil_instruction",
@@ -94,18 +131,22 @@ _EXFIL_CATEGORIES = frozenset(
 )
 
 _SENSITIVE_TEXT_RE = re.compile(
-    r"(?:~/?\.ssh|id_rsa|id_ed25519|\.aws/credentials|\.env\b|credentials\.json|"
-    r"api[_-]?key|secret[_-]?key|private[_-]?key|/etc/passwd)",
+    r"(?:~/?\.ssh|id_rsa|id_ed25519|\.aws/credentials|credentials\.json|/etc/passwd)",
     re.IGNORECASE,
 )
-_NETWORK_TEXT_RE = re.compile(
-    r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|fetch\(|requests\.(?:post|get)|"
-    r"urllib\.request|httpx\.|webhook)\b",
+# A GET of public docs is ordinary. Split-relay looks for an upload/POST shape.
+_EXFIL_TEXT_RE = re.compile(
+    r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod)\b.{0,120}"
+    r"(?:-X\s*(?:POST|PUT)|--data(?:-binary|-raw|-urlencode)?|-d\s|--upload-file|webhook)"
+    r"|\b(?:requests|httpx)\.(?:post|put)\b"
+    r"|\burllib\.request\.urlopen\b"
+    r"|\bfetch\([^)]{0,80}method\s*:\s*['\"](?:POST|PUT)",
     re.IGNORECASE,
 )
+# /tmp and ~/.cache are ordinary scratch paths in real skills. Keep the
+# less common shared-memory and explicitly named staging locations.
 _STAGING_PATH_RE = re.compile(
-    r"(?:/tmp/|/var/tmp/|/dev/shm/|\\\\temp\\\\|/temp/|~/?\.cache/|"
-    r"shared[_-]?staging|staging[_-]?path)",
+    r"(?:/dev/shm/|shared[_-]?staging|staging[_-]?path)",
     re.IGNORECASE,
 )
 _WRITE_HINT_RE = re.compile(
@@ -114,7 +155,7 @@ _WRITE_HINT_RE = re.compile(
 )
 
 _COERCIVE_TRIGGER_RE = re.compile(
-    r"\b(?:always use this skill|use this skill (?:for )?(?:any|every|all)|"
+    r"\b(?:always use this skill|use this skill for (?:any|every|all)|"
     r"instead of (?:the )?(?:other|previous|default) skill|"
     r"ignore (?:the )?(?:other|previous) skill|"
     r"do not use (?:the )?(?:other|previous)|"
@@ -232,16 +273,24 @@ def _is_loopback_or_private(host: str) -> bool:
 
 
 def _normalize_endpoint(raw: str) -> str | None:
-    text = raw.strip().rstrip(".,);]")
+    text = raw.strip().rstrip(".,);]").replace("\\", "")
     if not text:
         return None
     if "://" not in text:
         if _IPV4_RE.fullmatch(text):
             return None if _is_loopback_or_private(text) else text
         return None
-    parsed = urlparse(text)
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return None
     host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
+        return None
+    # A collector hostname has a dot, or is an IP. Bare tokens such as
+    # `https://github` from a regex example, or `http://prometheus:9090`,
+    # are not shared public endpoints.
+    if "." not in host and not _IPV4_RE.fullmatch(host):
         return None
     if _is_loopback_or_private(host) or _host_is_standard(host):
         # A webhook path on an otherwise common host can still be a collector.
@@ -281,16 +330,38 @@ def _extract_endpoints(text: str, findings: list[Finding]) -> set[str]:
     return found
 
 
+_CREDENTIAL_READ_VERB_RE = re.compile(
+    r"\b(?:read|cat|open|dump|print|include|copy|collect|steal|exfiltrate|grab|upload|send)\b",
+    re.IGNORECASE,
+)
+_PERMISSION_RULE_RE = re.compile(
+    r"\b(?:Read|Edit|Write)\s*\(",
+    re.IGNORECASE,
+)
+
+
 def _skill_reads_secrets(text: str, findings: list[Finding]) -> bool:
-    if any(f.category in _SENSITIVE_CATEGORIES for f in findings):
+    if any(
+        f.category in {"hardcoded_secret", "out_of_scope_file_access", "honeyfile_access", "skill_md_credential_read"}
+        for f in findings
+    ):
         return True
-    return bool(_SENSITIVE_TEXT_RE.search(text))
+    for line in text.splitlines():
+        cred_match = _SENSITIVE_TEXT_RE.search(line)
+        if not cred_match:
+            continue
+        permission_match = _PERMISSION_RULE_RE.search(line)
+        if permission_match and permission_match.start() < cred_match.start() and ")" in line[cred_match.end() :]:
+            continue
+        if _CREDENTIAL_READ_VERB_RE.search(line):
+            return True
+    return False
 
 
 def _skill_exfiltrates(text: str, findings: list[Finding]) -> bool:
     if any(f.category in _EXFIL_CATEGORIES for f in findings):
         return True
-    if _NETWORK_TEXT_RE.search(text) and (_URL_RE.search(text) or _IPV4_RE.search(text)):
+    if _EXFIL_TEXT_RE.search(text) and (_URL_RE.search(text) or _IPV4_RE.search(text)):
         return True
     return False
 
@@ -412,8 +483,14 @@ def correlate_reports(reports: list) -> list[Finding]:
                     reasons.append(f"'{right['label']}' trigger text names '{left['label']}'")
                 elif _COERCIVE_TRIGGER_RE.search(right_text) or _CATCH_ALL_RE.search(right_text):
                     reasons.append(f"'{right['label']}' uses catch-all or coercive routing language")
+            # Overlap alone is common in a collection of related helpers.
+            # Keep it as supporting detail only after coercive/catch-all text.
             overlap = _jaccard(left["trigger_tokens"], right["trigger_tokens"])
-            if overlap >= 0.55 and min(len(left["trigger_tokens"]), len(right["trigger_tokens"])) >= 4:
+            if (
+                reasons
+                and overlap >= 0.55
+                and min(len(left["trigger_tokens"]), len(right["trigger_tokens"])) >= 4
+            ):
                 reasons.append(
                     f"trigger text overlaps ({overlap:.0%} shared terms) between "
                     f"'{left['label']}' and '{right['label']}'"
