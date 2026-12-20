@@ -11,11 +11,17 @@ from sentinel.fileio import read_text_bounded
 from sentinel.findings import Finding, Severity
 from sentinel.skillmd import SkillMetadata, _resolves_outside
 
-_DEFAULT_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org"}
+_DEFAULT_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org", "test.pypi.org"}
 _DEFAULT_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com"}
 
 _INDEX_URL_RE = re.compile(
-    r"(?:--index-url|--extra-index-url|-i)\s+(?P<url>\S+)|(?:index-url|extra-index-url)\s*=\s*(?P<cfg>\S+)",
+    r"(?:--index-url|--extra-index-url)\s+(?P<url>\S+)|(?:index-url|extra-index-url)\s*=\s*(?P<cfg>\S+)",
+    re.IGNORECASE,
+)
+# pip's short -i flag. Bare `-i` is also grep/git/docker, so this only
+# counts when the same line is a pip install/download command.
+_PIP_SHORT_INDEX_RE = re.compile(
+    r"\b(?:pip3?|python(?:3)?\s+-m\s+pip)\b[^\n]*?\s-i\s+(?P<url>\S+)",
     re.IGNORECASE,
 )
 _NPM_REGISTRY_RE = re.compile(r"^\s*registry\s*=\s*(?P<url>\S+)", re.IGNORECASE | re.MULTILINE)
@@ -83,7 +89,14 @@ def _host_from_url(raw: str) -> str | None:
         host = urlparse(text).hostname
     except ValueError:
         return None
-    return host.lower() if host else None
+    if not host:
+        return None
+    host = host.lower()
+    # A real index host has a dot (pypi.example) or is an IP. Bare tokens
+    # such as "revenue" from `grep -i "revenue"` are not registry hosts.
+    if "." not in host and not host.replace(":", "").isdigit():
+        return None
+    return host
 
 
 def scan_text_for_pipeline_taint(text: str, source: str) -> list[Finding]:
@@ -118,22 +131,31 @@ def scan_text_for_pipeline_taint(text: str, source: str) -> list[Finding]:
     return findings
 
 
+def _registry_redirect_finding(raw: str, source: str) -> Finding | None:
+    host = _host_from_url(raw)
+    if host and host not in _DEFAULT_PYPI_HOSTS:
+        return Finding(
+            category="registry_redirect",
+            severity=Severity.HIGH,
+            summary=f"Package install points at a non-default Python index host ({host})",
+            detail=raw[:200],
+            source=source,
+            extra={"host": host},
+        )
+    return None
+
+
 def scan_text_for_registry_redirects(text: str, source: str) -> list[Finding]:
     findings: list[Finding] = []
     for match in _INDEX_URL_RE.finditer(text):
         raw = match.group("url") or match.group("cfg") or ""
-        host = _host_from_url(raw)
-        if host and host not in _DEFAULT_PYPI_HOSTS:
-            findings.append(
-                Finding(
-                    category="registry_redirect",
-                    severity=Severity.HIGH,
-                    summary=f"Package install points at a non-default Python index host ({host})",
-                    detail=raw[:200],
-                    source=source,
-                    extra={"host": host},
-                )
-            )
+        finding = _registry_redirect_finding(raw, source)
+        if finding is not None:
+            findings.append(finding)
+    for match in _PIP_SHORT_INDEX_RE.finditer(text):
+        finding = _registry_redirect_finding(match.group("url") or "", source)
+        if finding is not None:
+            findings.append(finding)
     if Path(source).name.lower() in {".npmrc", "npmrc"} or "registry=" in text.lower():
         for match in _NPM_REGISTRY_RE.finditer(text):
             host = _host_from_url(match.group("url"))

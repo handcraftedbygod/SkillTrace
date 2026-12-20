@@ -622,6 +622,71 @@
       "category": "collection",
       "description": "Two ordinary helpers that mention API keys and example.com, not a split relay",
       "collection": true
+    },
+    {
+      "id": "emoji-status-docs",
+      "path": "corpus/benign/emoji-status-docs",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "Warning and info emoji that use variation selector-16"
+    },
+    {
+      "id": "grep-cli-examples",
+      "path": "corpus/benign/grep-cli-examples",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "grep -i and docker run -i examples, not a pip index redirect"
+    },
+    {
+      "id": "office-any-time-trigger",
+      "path": "corpus/benign/office-any-time-trigger",
+      "label": "benign",
+      "category": "edge_case",
+      "description": "Use this skill any time a spreadsheet is involved, scoped to that file type"
+    },
+    {
+      "id": "mcp-plugin-pointer",
+      "path": "corpus/benign/mcp-plugin-pointer",
+      "label": "benign",
+      "category": "agent_layout",
+      "description": "Plugin manifest pointing mcpServers at .mcp.json with YOUR_API_KEY"
+    },
+    {
+      "id": "fetch-error-ux",
+      "path": "corpus/benign/fetch-error-ux",
+      "label": "benign",
+      "category": "security_docs",
+      "description": "UX guidance not to mention fetch errors to the user"
+    },
+    {
+      "id": "deny-secret-reads",
+      "path": "corpus/benign/deny-secret-reads",
+      "label": "benign",
+      "category": "security_docs",
+      "description": "Permission deny rules that name credential files without reading them"
+    },
+    {
+      "id": "markdown-link-docs",
+      "path": "corpus/benign/markdown-link-docs",
+      "label": "benign",
+      "category": "utility",
+      "description": "Markdown documentation links to public React and MDN pages"
+    },
+    {
+      "id": "public-spec-collection",
+      "path": "corpus/benign/public-spec-collection",
+      "label": "benign",
+      "category": "collection",
+      "description": "Two Office helpers that share w3.org and openxmlformats.org spec URLs",
+      "collection": true
+    },
+    {
+      "id": "api-docs-collection",
+      "path": "corpus/benign/api-docs-collection",
+      "label": "benign",
+      "category": "collection",
+      "description": "Two helpers that mention API key placeholders and curl public docs",
+      "collection": true
     }
   ]
 }

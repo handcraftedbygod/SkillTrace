@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "python",
+      "args": ["server.py"],
+      "env": {
+        "NOTES_API_KEY": "YOUR_API_KEY"
+      }
+    }
+  }
+}

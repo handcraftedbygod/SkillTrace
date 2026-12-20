@@ -124,6 +124,12 @@ def _iter_servers(data: object) -> tuple[list[tuple[str, dict]], list[str]]:
                     servers.append((str(name), cfg))
                 else:
                     malformed.append(str(name))
+        elif isinstance(block, str) and (
+            block.endswith(".json") or block.startswith(".") or "/" in block
+        ):
+            # Plugin manifests often point mcpServers at another config file.
+            # That file is scanned on its own when its name looks like MCP JSON.
+            continue
         elif block is not None:
             malformed.append(str(key))
     return servers, malformed
