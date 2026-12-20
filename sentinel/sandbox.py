@@ -30,7 +30,20 @@ from sentinel.skillmd import (
     read_shebang_interpreter,
 )
 
-DOCKER_DIR = Path(__file__).resolve().parent.parent / "docker"
+def _resolve_docker_dir() -> Path:
+    """Find the sandbox build context in a source checkout or an installed wheel."""
+    package_dir = Path(__file__).resolve().parent
+    candidates = (
+        package_dir.parent / "docker",  # source checkout / editable install
+        package_dir / "docker",  # wheel: runtime files copied under sentinel/docker
+    )
+    for candidate in candidates:
+        if (candidate / "Dockerfile").is_file():
+            return candidate
+    return candidates[0]
+
+
+DOCKER_DIR = _resolve_docker_dir()
 IMAGE_TAG = "skilltrace-sandbox"
 
 INTERPRETER_BY_SUFFIX = {

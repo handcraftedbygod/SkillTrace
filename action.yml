@@ -1,5 +1,5 @@
 name: "SkillTrace scan"
-description: "Behaviorally scan agent skills (Claude, Cursor, Codex, Grok) for malicious behavior and upload the result to GitHub code scanning."
+description: "Behaviorally scan agent skills (Claude, Cursor, Codex, Grok), upload SARIF to GitHub code scanning, and optionally leave a sticky pull-request comment."
 branding:
   icon: "shield"
   color: "purple"
@@ -25,10 +25,51 @@ inputs:
     description: "Upload the SARIF report to GitHub code scanning (needs `security-events: write` permission)."
     required: false
     default: "true"
+  sarif-file:
+    description: "Path to write the SARIF report."
+    required: false
+    default: "skilltrace.sarif"
+  sarif-category:
+    description: "SARIF upload category passed to github/codeql-action/upload-sarif."
+    required: false
+    default: "skilltrace"
+  report-file:
+    description: "Path to write the JSON report used for outputs and the PR comment."
+    required: false
+    default: "skilltrace.json"
+  comment-on-pr:
+    description: "Create or update a sticky pull-request comment (needs `pull-requests: write`)."
+    required: false
+    default: "false"
+  compare-to:
+    description: "Baseline for --compare-to (JSON report, directory, or git ref). On pull requests, leave empty to use the PR base commit."
+    required: false
+    default: ""
+  github-token:
+    description: "Token used to post the sticky PR comment. Defaults to the workflow token."
+    required: false
+    default: ${{ github.token }}
   extra-args:
     description: "Additional raw arguments appended to `skilltrace scan`."
     required: false
     default: ""
+
+outputs:
+  verdict:
+    description: "Worst risk level from the scan (low, medium, high, or critical)."
+    value: ${{ steps.results.outputs.verdict }}
+  findings-count:
+    description: "Total findings in the scan."
+    value: ${{ steps.results.outputs.findings-count }}
+  new-findings-count:
+    description: "New findings when comparing to a baseline, otherwise the total findings count."
+    value: ${{ steps.results.outputs.new-findings-count }}
+  sarif-file:
+    description: "Path to the SARIF report."
+    value: ${{ steps.results.outputs.sarif-file }}
+  report-file:
+    description: "Path to the JSON report."
+    value: ${{ steps.results.outputs.report-file }}
 
 runs:
   using: "composite"
@@ -48,6 +89,28 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: pip install "$ACTION_PATH"
 
+    - name: Resolve compare baseline
+      id: baseline
+      shell: bash
+      env:
+        INPUT_COMPARE_TO: ${{ inputs.compare-to }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+      run: |
+        compare="$INPUT_COMPARE_TO"
+        if [ -z "$compare" ] && [ -n "$PR_BASE_SHA" ]; then
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" >/dev/null 2>&1 || true
+          if git rev-parse --verify "$PR_BASE_SHA^{commit}" >/dev/null 2>&1; then
+            compare="$PR_BASE_SHA"
+          elif [ -n "$PR_BASE_REF" ]; then
+            git fetch --no-tags origin "$PR_BASE_REF" >/dev/null 2>&1 || true
+            if git rev-parse --verify "origin/$PR_BASE_REF^{commit}" >/dev/null 2>&1; then
+              compare="origin/$PR_BASE_REF"
+            fi
+          fi
+        fi
+        echo "compare_to=$compare" >> "$GITHUB_OUTPUT"
+
     - name: Scan
       id: scan
       shell: bash
@@ -60,26 +123,81 @@ runs:
         INPUT_STATIC: ${{ inputs.static }}
         INPUT_SEMANTIC_REVIEW: ${{ inputs.semantic-review }}
         INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_COMPARE_TO: ${{ steps.baseline.outputs.compare_to }}
       run: |
-        args=( "$INPUT_PATH" --sarif -o skilltrace.sarif )
+        args=( "$INPUT_PATH" --sarif -o "$INPUT_SARIF_FILE" --json-output "$INPUT_REPORT_FILE" --pr-comment skilltrace-pr.md )
         if [ -n "$INPUT_FAIL_THRESHOLD" ]; then args+=( --fail-threshold "$INPUT_FAIL_THRESHOLD" ); fi
         if [ "$INPUT_STATIC" = "true" ]; then args+=( --static ); fi
         if [ "$INPUT_SEMANTIC_REVIEW" = "true" ]; then args+=( --semantic-review ); fi
+        if [ -n "$INPUT_COMPARE_TO" ]; then args+=( --compare-to "$INPUT_COMPARE_TO" ); fi
         # shellcheck disable=SC2086
         skilltrace scan "${args[@]}" $INPUT_EXTRA_ARGS
+
+    - name: Record outputs
+      id: results
+      if: ${{ always() }}
+      shell: bash
+      env:
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_COMPARE_TO: ${{ steps.baseline.outputs.compare_to }}
+      run: |
+        if [ -s "$INPUT_REPORT_FILE" ]; then
+          python -m sentinel.pr_comment \
+            --report "$INPUT_REPORT_FILE" \
+            --markdown skilltrace-pr.md \
+            --compare-to "$INPUT_COMPARE_TO" \
+            --outputs \
+            --sarif-file "$INPUT_SARIF_FILE" \
+            --report-file "$INPUT_REPORT_FILE"
+        else
+          {
+            echo "verdict="
+            echo "findings-count=0"
+            echo "new-findings-count=0"
+            echo "sarif-file=$INPUT_SARIF_FILE"
+            echo "report-file=$INPUT_REPORT_FILE"
+          } >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Upload SARIF to code scanning
       if: ${{ always() && inputs.upload-sarif == 'true' }}
       continue-on-error: true
       uses: github/codeql-action/upload-sarif@v3
       with:
-        sarif_file: skilltrace.sarif
-        category: skilltrace
+        sarif_file: ${{ inputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Comment on pull request
+      if: ${{ always() && inputs.comment-on-pr == 'true' && github.event.pull_request }}
+      continue-on-error: true
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_COMPARE_TO: ${{ steps.baseline.outputs.compare_to }}
+      run: |
+        if [ ! -s skilltrace-pr.md ]; then
+          echo "No SkillTrace PR comment was generated."
+          exit 0
+        fi
+        python -m sentinel.pr_comment \
+          --report "$INPUT_REPORT_FILE" \
+          --markdown skilltrace-pr.md \
+          --compare-to "$INPUT_COMPARE_TO" \
+          --post \
+          --repo "$REPO" \
+          --issue "$PR_NUMBER" \
+          --token "$GITHUB_TOKEN"
 
     - name: Upload SARIF as an artifact
       if: ${{ always() }}
       uses: actions/upload-artifact@v4
       with:
         name: skilltrace-sarif
-        path: skilltrace.sarif
+        path: ${{ inputs.sarif-file }}
         if-no-files-found: warn

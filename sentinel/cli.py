@@ -48,6 +48,7 @@ from sentinel.report import (
     render_markdown_multi,
     sandbox_result_findings,
 )
+from sentinel.pr_comment import render_pr_comment
 from sentinel.sarif import render_sarif
 from sentinel.sandbox import (
     DIFFERENTIAL_CPUS,
@@ -300,6 +301,16 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         "(pair with github/codeql-action/upload-sarif, or the bundled action.yml)",
     )
     output.add_argument("-o", "--output", metavar="FILE", help="Write the report to FILE instead of stdout")
+    output.add_argument(
+        "--json-output",
+        metavar="FILE",
+        help="Also write the JSON report to FILE, even when the primary output is SARIF or Markdown",
+    )
+    output.add_argument(
+        "--pr-comment",
+        metavar="FILE",
+        help="Write a Markdown pull-request summary to FILE, including --compare-to counts when present",
+    )
     output.add_argument(
         "--html",
         metavar="FILE",
@@ -839,6 +850,15 @@ def _run_scan(args: argparse.Namespace) -> int:
             report.comparison = comparison.to_dict()
             comparisons.append(comparison)
             print_comparison(stderr_console, report, comparison)
+
+    if getattr(args, "json_output", None):
+        Path(args.json_output).write_text(render_json_multi(reports), encoding="utf-8")
+
+    if getattr(args, "pr_comment", None):
+        Path(args.pr_comment).write_text(
+            render_pr_comment([report.to_dict() for report in reports], compare_to=args.compare_to),
+            encoding="utf-8",
+        )
 
     if args.html:
         Path(args.html).write_text(render_html_multi(reports), encoding="utf-8")

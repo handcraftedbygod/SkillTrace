@@ -844,6 +844,36 @@ class Report:
             payload["comparison"] = self.comparison
         return payload
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "Report":
+        findings = [
+            Finding.from_dict(item) for item in data.get("findings", []) if isinstance(item, dict)
+        ]
+        risk_level_raw = data.get("risk_level", Severity.LOW.value)
+        try:
+            risk_level = Severity(str(risk_level_raw))
+        except ValueError:
+            risk_level = Severity.LOW
+        allowed_tools = data.get("allowed_tools") or []
+        coverage = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+        comparison = data.get("comparison") if isinstance(data.get("comparison"), dict) else None
+        invocations = data.get("invocations") or []
+        return cls(
+            skill_path=str(data.get("skill_path", "")),
+            skill_name=data.get("skill_name"),
+            skill_description=data.get("skill_description"),
+            findings=findings,
+            risk_score=int(data.get("risk_score") or 0),
+            risk_level=risk_level,
+            invocations=[str(item) for item in invocations],
+            generated_at=float(data.get("generated_at") or 0.0),
+            semantic_review_ran=bool(data.get("semantic_review_ran")),
+            sandbox_ran=bool(data.get("sandbox_ran")),
+            allowed_tools=[str(item) for item in allowed_tools],
+            coverage=coverage,
+            comparison=comparison,
+        )
+
 
 def load_prior_reports(path: Path) -> list[dict]:
     """Load a --compare-to file: a single-skill scan's JSON is a bare dict
@@ -855,6 +885,10 @@ def load_prior_reports(path: Path) -> list[dict]:
         raise SentinelError(f"Could not read --compare-to file {path}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise SentinelError(f"--compare-to file {path} is not valid JSON: {exc}") from exc
+    return _reports_from_json_data(data)
+
+
+def reports_from_json_data(data: object) -> list[dict]:
     return _reports_from_json_data(data)
 
 

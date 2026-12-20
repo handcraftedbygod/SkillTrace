@@ -69,6 +69,8 @@ For the design choices behind that, including why the sandbox uses `strace` rath
 
 ## Install
 
+SkillTrace is on PyPI and needs Python 3.10 or newer:
+
 ```
 pip install skilltrace
 ```
@@ -86,6 +88,8 @@ source skilltrace-env/bin/activate  # On Windows: skilltrace-env\Scripts\activat
 pip install skilltrace
 skilltrace scan ./my-skill
 ```
+
+Tagged releases are published from GitHub Actions with PyPI Trusted Publishing. See [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 ## Quickstart
 
@@ -282,14 +286,27 @@ Deliberately cut, with upgrade paths, rather than silently simplified:
 **Composite GitHub Action** - the repo ships an [`action.yml`](action.yml), so a whole scan-and-report step is one `uses:`:
 
 ```yaml
-- uses: handcraftedbygod/SkillTrace@v1
-  with:
-    path: .
-    fail-threshold: high
-# needs: permissions: { security-events: write, contents: read }
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: handcraftedbygod/SkillTrace@v1
+        with:
+          path: .
+          fail-threshold: high
+          upload-sarif: true
+          comment-on-pr: true
 ```
 
-It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a SARIF report to **GitHub code scanning** - findings then show up as inline PR annotations and as tracked alerts in the repo's Security tab, deduplicated across scans (a runtime `network_request` to an unknown host becomes a code-scanning alert on the PR that added the skill). `github/codeql-action/upload-sarif` is invoked for you. For a hand-rolled workflow instead, see [`.github/workflows/skill-ci.yml.example`](.github/workflows/skill-ci.yml.example); GitHub-hosted runners have Docker working by default.
+It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a SARIF report to **GitHub code scanning** - findings then show up as inline PR annotations and as tracked alerts in the repo's Security tab, deduplicated across scans (a runtime `network_request` to an unknown host becomes a code-scanning alert on the PR that added the skill). `github/codeql-action/upload-sarif` is invoked for you. On a pull request, `comment-on-pr` writes a sticky Markdown summary (updated in place on later pushes) and `--compare-to` defaults to the PR base commit, so the comment can show new, resolved, and unchanged findings. The action also sets `verdict`, `findings-count`, `new-findings-count`, `sarif-file`, and `report-file`. For a hand-rolled workflow instead, see [`.github/workflows/skill-ci.yml.example`](.github/workflows/skill-ci.yml.example); GitHub-hosted runners have Docker working by default.
 
 **SARIF anywhere** - `skilltrace scan <target> --sarif -o skilltrace.sarif` emits SARIF 2.1.0 directly (mutually exclusive with `--json`). Rules carry their MITRE ATT&CK technique as a tag and a `security-severity` score so GitHub buckets alerts as Critical/High/Medium/Low; a collection scan merges every skill's findings into one SARIF run.
 
