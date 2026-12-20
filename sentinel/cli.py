@@ -267,6 +267,12 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     )
     behavior.add_argument("--timeout", type=int, default=60, help="Per-invocation sandbox timeout in seconds")
     behavior.add_argument(
+        "--no-time-accel",
+        action="store_true",
+        help="Disable sandbox time acceleration (sleep-skip). By default, sleeps of 2s or "
+        "longer are clamped so delayed payloads still run inside the sandbox window",
+    )
+    behavior.add_argument(
         "--static",
         "--no-sandbox",
         dest="no_sandbox",
@@ -610,6 +616,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                                     candidates,
                                     allow_network=args.allow_network,
                                     timeout_s=args.timeout,
+                                    time_accel=not args.no_time_accel,
                                 )
                             if args.differential:
                                 with busy_status(
@@ -626,6 +633,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                                         memory=DIFFERENTIAL_MEMORY,
                                         pids_limit=DIFFERENTIAL_PIDS_LIMIT,
                                         plant_honeyfiles=True,
+                                        time_accel=not args.no_time_accel,
                                     )
                                 for baseline_result, varied_result in zip(sandbox_results, varied_results):
                                     heuristic_findings = heuristic_findings + diff_sandbox_results(
@@ -680,6 +688,15 @@ def _run_scan(args: argparse.Namespace) -> int:
                         ]
 
                 timeouts = sum(1 for result in (sandbox_results or []) if result.timed_out)
+                executed = candidates if sandbox_results is not None else []
+                node_scripts_executed = sum(
+                    1
+                    for command in executed
+                    if command.startswith("node ") or command.startswith("node --experimental-strip-types ")
+                )
+                sleep_skipped = 0
+                for result in sandbox_results or []:
+                    sleep_skipped += sum(1 for event in result.runtime_events if event.kind == "sleep_skipped")
                 coverage = {
                     "skills_parsed": 1,
                     "scripts_executed": candidates if sandbox_results is not None else [],
@@ -687,6 +704,9 @@ def _run_scan(args: argparse.Namespace) -> int:
                     "scripts_truncated": selection.truncated,
                     "unsupported_runtimes": selection.unsupported_runtimes,
                     "timeouts": timeouts,
+                    "node_scripts_executed": node_scripts_executed,
+                    "sleep_skipped": sleep_skipped,
+                    "time_accel": (not args.no_sandbox) and (not args.no_time_accel),
                     "usage_examples_considered": selection.usage_examples_considered,
                     "bundled_scripts_considered": selection.bundled_scripts_considered,
                     "partial": bool(

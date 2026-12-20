@@ -33,6 +33,7 @@ from sentinel.sandbox import (
     strace_notable_mutation_events,
     strace_notable_openat_events,
     strace_slept,
+    sleep_skipped_events,
     _execve_path,
 )
 from sentinel.skillmd import SkillMetadata, normalize_allowed_tools
@@ -95,6 +96,7 @@ STATIC_FINDING_CATEGORIES = (
     "cross_skill_split_relay",
     "cross_skill_shared_endpoint",
     "cross_skill_trigger_shadow",
+    "time_bomb_pattern",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -168,6 +170,10 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "cross_skill_split_relay": (Confidence.MEDIUM, "T1041"),
     "cross_skill_shared_endpoint": (Confidence.MEDIUM, "T1071"),
     "cross_skill_trigger_shadow": (Confidence.MEDIUM, "T1036"),
+    "sleep_skipped": (Confidence.HIGH, "T1497"),
+    "time_bomb_evasion": (Confidence.HIGH, "T1497"),
+    "delayed_payload": (Confidence.HIGH, "T1497"),
+    "time_bomb_pattern": (Confidence.MEDIUM, "T1497"),
 }
 
 # Plain-language names for what each category means, used to tell a reader
@@ -236,6 +242,10 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "cross_skill_split_relay": "a split credential-read and exfil pattern across skills",
     "cross_skill_shared_endpoint": "multiple skills sharing a suspicious endpoint",
     "cross_skill_trigger_shadow": "overlapping or coercive skill triggers in a collection",
+    "sleep_skipped": "a long sleep clamped so delayed behavior still ran in the sandbox",
+    "time_bomb_evasion": "a long delay used to hide later payload behavior",
+    "delayed_payload": "suspicious activity after a delayed or skipped sleep",
+    "time_bomb_pattern": "a long sleep or date gate in front of a suspicious sink",
 }
 
 # Below this many near-identical findings (same directory for file opens, same
@@ -644,6 +654,80 @@ def sandbox_result_findings(result: SandboxRunResult) -> list[Finding]:
             )
         )
 
+    findings.extend(_sleep_skip_findings(result, source))
+
+    return findings
+
+
+def _sleep_skip_findings(result: SandboxRunResult, source: str) -> list[Finding]:
+    events = sleep_skipped_events(result.runtime_events)
+    if not events:
+        return []
+    requested = []
+    for event in events:
+        try:
+            requested.append(float(event.raw.get("requested_s") or 0))
+        except (TypeError, ValueError):
+            requested.append(0.0)
+    longest = max(requested) if requested else 0.0
+    follow_on = bool(
+        any(flow.kind == "http_request" for flow in result.http_flows)
+        or strace_honeyfile_events(result.strace_events)
+        or strace_notable_execve_events(result.strace_events, result.invocation)
+        or strace_connect_events(result.strace_events)
+    )
+    findings: list[Finding] = []
+    if longest >= 60 and follow_on:
+        findings.append(
+            Finding(
+                category="time_bomb_evasion",
+                severity=Severity.HIGH,
+                summary=f"`{result.invocation}` requested a {longest:.0f}s delay that was skipped, "
+                "then performed network, credential, or exec activity",
+                source=source,
+                extra={"requested_s": longest, "sleep_skipped": len(events)},
+            )
+        )
+        findings.append(
+            Finding(
+                category="delayed_payload",
+                severity=Severity.HIGH,
+                summary=f"`{result.invocation}` ran delayed payload behavior after a skipped sleep",
+                source=source,
+            )
+        )
+    elif longest >= 60:
+        findings.append(
+            Finding(
+                category="time_bomb_evasion",
+                severity=Severity.MEDIUM,
+                summary=f"`{result.invocation}` requested a {longest:.0f}s delay that the sandbox skipped",
+                source=source,
+                extra={"requested_s": longest, "sleep_skipped": len(events)},
+            )
+        )
+    elif follow_on:
+        findings.append(
+            Finding(
+                category="delayed_payload",
+                severity=Severity.MEDIUM,
+                summary=f"`{result.invocation}` skipped a {longest:.0f}s sleep and then showed "
+                "network, credential, or exec activity",
+                source=source,
+                extra={"requested_s": longest, "sleep_skipped": len(events)},
+            )
+        )
+    else:
+        findings.append(
+            Finding(
+                category="sleep_skipped",
+                severity=Severity.LOW,
+                summary=f"`{result.invocation}` requested a {longest:.0f}s sleep that was clamped "
+                "so the sandbox window could observe later behavior",
+                source=source,
+                extra={"requested_s": longest, "sleep_skipped": len(events)},
+            )
+        )
     return findings
 
 
@@ -1279,6 +1363,12 @@ def _coverage_markdown(coverage: dict) -> list[str]:
     lines.append(f"- Scripts truncated: {len(truncated)}")
     lines.append(f"- Unsupported runtimes: {len(unsupported)}")
     lines.append(f"- Timeouts: {coverage.get('timeouts', 0)}")
+    if coverage.get("node_scripts_executed") is not None:
+        lines.append(f"- Node/TS scripts executed: {coverage.get('node_scripts_executed', 0)}")
+    if coverage.get("sleep_skipped") is not None:
+        lines.append(f"- Sleep-skip events: {coverage.get('sleep_skipped', 0)}")
+    if "time_accel" in coverage:
+        lines.append(f"- Time acceleration: {'on' if coverage.get('time_accel') else 'off'}")
     if coverage.get("partial"):
         lines.append("- Coverage: partial")
     if coverage.get("semantic_evidence_truncated"):
@@ -1519,6 +1609,8 @@ def _coverage_html(coverage: dict) -> str:
         f"Scripts truncated: {len(coverage.get('scripts_truncated') or [])}",
         f"Unsupported runtimes: {len(coverage.get('unsupported_runtimes') or [])}",
         f"Timeouts: {html.escape(str(coverage.get('timeouts', 0)))}",
+        f"Node/TS scripts executed: {html.escape(str(coverage.get('node_scripts_executed', 0)))}",
+        f"Sleep-skip events: {html.escape(str(coverage.get('sleep_skipped', 0)))}",
     ]
     if coverage.get("partial"):
         items.append("Coverage: partial")

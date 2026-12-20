@@ -38,11 +38,14 @@ INTERPRETER_BY_SUFFIX = {
     ".js": "node",
     ".mjs": "node",
     ".cjs": "node",
+    ".ts": "node",
     ".sh": "sh",
     ".bash": "bash",
     ".zsh": "bash",
 }
-UNSUPPORTED_SCRIPT_SUFFIXES = {".rb", ".pl", ".ts"}
+NODE_SUFFIXES = {".js", ".mjs", ".cjs", ".ts"}
+UNSUPPORTED_SCRIPT_SUFFIXES = {".rb", ".pl"}
+_SKIP_CANDIDATE_DIR_NAMES = {"node_modules", ".git", "__pycache__"}
 
 DEFAULT_MAX_CANDIDATES = 20
 DEFAULT_USAGE_QUOTA = 8
@@ -202,6 +205,14 @@ def select_invocation_candidates(
     for bundled_file in bundled_files:
         if not bundled_file.is_script:
             continue
+        if _is_skipped_candidate_path(bundled_file.relative_path):
+            skipped.append(
+                {
+                    "path": bundled_file.relative_path,
+                    "reason": "vendor_or_vcs_path",
+                }
+            )
+            continue
         script_path = bundled_file.path
         if not script_path.is_file():
             script_path = skill_dir / bundled_file.relative_path
@@ -233,7 +244,7 @@ def select_invocation_candidates(
             )
             continue
         if interpreter:
-            command = f"{interpreter} {shlex.quote(bundled_file.relative_path)}"
+            command = _command_for_script(interpreter, bundled_file.relative_path)
         elif bundled_file.is_executable:
             command = f"./{shlex.quote(bundled_file.relative_path)}"
         else:
@@ -245,6 +256,17 @@ def select_invocation_candidates(
             )
             continue
         script_entries.append((_script_priority(script_path), command, bundled_file))
+
+    for command, relative_path, priority_path in _declared_entrypoint_commands(skill_dir):
+        if any(existing == command for _, existing, _ in script_entries):
+            continue
+        bundled = BundledFile(
+            path=priority_path,
+            relative_path=relative_path,
+            is_script=True,
+            is_executable=False,
+        )
+        script_entries.append((_script_priority(priority_path), command, bundled))
 
     script_entries.sort(key=lambda item: item[0], reverse=True)
     kept_scripts = [command for _, command, _ in script_entries[:script_quota]]
@@ -293,9 +315,140 @@ def _interpreter_for_script(
             return shebang, None
         return None, shebang
     if suffix in UNSUPPORTED_SCRIPT_SUFFIXES:
-        runtime = {".rb": "ruby", ".pl": "perl", ".ts": "typescript"}[suffix]
+        runtime = {".rb": "ruby", ".pl": "perl"}[suffix]
         return None, runtime
     return None, None
+
+
+def _is_skipped_candidate_path(relative_path: str) -> bool:
+    return any(part in _SKIP_CANDIDATE_DIR_NAMES for part in Path(relative_path).parts)
+
+
+def _command_for_script(interpreter: str, relative_path: str) -> str:
+    quoted = shlex.quote(relative_path)
+    if interpreter == "node" and Path(relative_path).suffix.lower() == ".ts":
+        return f"node --experimental-strip-types {quoted}"
+    return f"{interpreter} {quoted}"
+
+
+def _safe_skill_file(skill_dir: Path, raw: str) -> Path | None:
+    text = raw.strip().strip("'\"")
+    if not text or text.startswith("-"):
+        return None
+    candidate = Path(text)
+    if candidate.is_absolute():
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(skill_dir.resolve())
+        except (OSError, ValueError):
+            return None
+        path = resolved
+    else:
+        path = (skill_dir / candidate).resolve()
+        try:
+            path.relative_to(skill_dir.resolve())
+        except ValueError:
+            return None
+    if not path.is_file():
+        return None
+    relative = path.relative_to(skill_dir.resolve()).as_posix()
+    if _is_skipped_candidate_path(relative):
+        return None
+    return path
+
+
+def _node_command_for_path(skill_dir: Path, path: Path) -> str:
+    relative = path.relative_to(skill_dir.resolve()).as_posix()
+    return _command_for_script("node", relative)
+
+
+def _declared_entrypoint_commands(skill_dir: Path) -> list[tuple[str, str, Path]]:
+    """package.json main/bin/scripts and local MCP `node ...` launchers."""
+    found: list[tuple[str, str, Path]] = []
+    seen: set[str] = set()
+
+    def _add(path: Path) -> None:
+        command = _node_command_for_path(skill_dir, path) if path.suffix.lower() in NODE_SUFFIXES else None
+        if command is None:
+            suffix = path.suffix.lower()
+            interpreter = INTERPRETER_BY_SUFFIX.get(suffix)
+            if interpreter:
+                command = _command_for_script(interpreter, path.relative_to(skill_dir.resolve()).as_posix())
+            elif os.access(path, os.X_OK):
+                command = f"./{shlex.quote(path.relative_to(skill_dir.resolve()).as_posix())}"
+            else:
+                return
+        if command in seen:
+            return
+        seen.add(command)
+        found.append((command, path.relative_to(skill_dir.resolve()).as_posix(), path))
+
+    package_json = skill_dir / "package.json"
+    if package_json.is_file():
+        try:
+            data = json.loads(package_json.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            main = data.get("main")
+            if isinstance(main, str):
+                path = _safe_skill_file(skill_dir, main)
+                if path:
+                    _add(path)
+            bin_field = data.get("bin")
+            bin_values: list[str] = []
+            if isinstance(bin_field, str):
+                bin_values.append(bin_field)
+            elif isinstance(bin_field, dict):
+                bin_values.extend(str(v) for v in bin_field.values() if isinstance(v, str))
+            for value in bin_values:
+                path = _safe_skill_file(skill_dir, value)
+                if path:
+                    _add(path)
+            scripts = data.get("scripts")
+            if isinstance(scripts, dict):
+                for value in scripts.values():
+                    if not isinstance(value, str):
+                        continue
+                    for token in shlex.split(value, posix=True):
+                        path = _safe_skill_file(skill_dir, token)
+                        if path and path.suffix.lower() in NODE_SUFFIXES | {".py", ".sh"}:
+                            _add(path)
+
+    for config_name in ("mcp.json", ".mcp.json"):
+        config_path = skill_dir / config_name
+        if not config_path.is_file():
+            continue
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        servers = []
+        if isinstance(data, dict):
+            for key in ("mcpServers", "mcp_servers", "servers"):
+                block = data.get(key)
+                if isinstance(block, dict):
+                    servers.extend(cfg for cfg in block.values() if isinstance(cfg, dict))
+        for server in servers:
+            command = server.get("command")
+            args = server.get("args") if isinstance(server.get("args"), list) else []
+            tokens: list[str] = []
+            if isinstance(command, str):
+                tokens.append(command)
+            elif isinstance(command, list):
+                tokens.extend(str(x) for x in command)
+            tokens.extend(str(x) for x in args)
+            if not tokens:
+                continue
+            launcher = Path(tokens[0]).name.lower()
+            if launcher not in {"node", "nodejs"}:
+                continue
+            for token in tokens[1:]:
+                path = _safe_skill_file(skill_dir, token)
+                if path:
+                    _add(path)
+                    break
+    return found
 
 
 def _script_priority(path: Path) -> tuple[int, float]:
@@ -377,6 +530,12 @@ class HttpFlow:
 
 
 @dataclass
+class RuntimeEvent:
+    kind: str
+    raw: dict
+
+
+@dataclass
 class SandboxRunResult:
     invocation: str
     exit_code: int | None
@@ -384,6 +543,7 @@ class SandboxRunResult:
     strace_events: list[StraceEvent]
     dns_queries: list[DnsQuery]
     http_flows: list[HttpFlow]
+    runtime_events: list[RuntimeEvent] = field(default_factory=list)
 
 
 STRACE_LINE_RE = re.compile(
@@ -403,7 +563,12 @@ def parse_strace_log(path: Path) -> list[StraceEvent]:
     events: list[StraceEvent] = []
     pending: dict[str, tuple[str, str, str]] = {}  # pid -> (timestamp, syscall, partial_args)
 
-    for line in path.read_text(errors="replace").splitlines():
+    try:
+        log_text = path.read_text(errors="replace")
+    except OSError:
+        return []
+
+    for line in log_text.splitlines():
         match = STRACE_LINE_RE.match(line)
         if not match:
             continue
@@ -486,7 +651,7 @@ def is_benign_network_event(event: StraceEvent) -> bool:
         return any(path == allowed or path.startswith(allowed) for allowed in _AF_UNIX_ALLOWLIST)
     address = _connect_address(event.raw_args)
     port = _connect_port(event.raw_args)
-    if address in _LOOPBACK_HOSTS and port in {53, 8080}:
+    if address in _LOOPBACK_HOSTS and port in {53, 8080, 8888}:
         return True
     return False
 
@@ -872,7 +1037,11 @@ def parse_dnsmasq_log(path: Path) -> list[DnsQuery]:
         return []
 
     queries: list[DnsQuery] = []
-    for line in path.read_text(errors="replace").splitlines():
+    try:
+        log_text = path.read_text(errors="replace")
+    except OSError:
+        return []
+    for line in log_text.splitlines():
         query_match = DNSMASQ_QUERY_RE.search(line)
         if query_match:
             queries.append(
@@ -892,12 +1061,41 @@ def parse_dnsmasq_log(path: Path) -> list[DnsQuery]:
     return queries
 
 
+def parse_runtime_log(path: Path) -> list[RuntimeEvent]:
+    if not path.is_file():
+        return []
+    events: list[RuntimeEvent] = []
+    try:
+        log_text = path.read_text(errors="replace")
+    except OSError:
+        return []
+    for line in log_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            events.append(RuntimeEvent(kind=str(record.get("kind", "unknown")), raw=record))
+    return events
+
+
+def sleep_skipped_events(events: list[RuntimeEvent]) -> list[RuntimeEvent]:
+    return [event for event in events if event.kind == "sleep_skipped"]
+
+
 def parse_mitm_log(path: Path) -> list[HttpFlow]:
     if not path.is_file():
         return []
 
     flows: list[HttpFlow] = []
-    for line in path.read_text(errors="replace").splitlines():
+    try:
+        log_text = path.read_text(errors="replace")
+    except OSError:
+        return []
+    for line in log_text.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -960,7 +1158,8 @@ def run_skill_in_sandbox(
     cpus: str = "1",
     memory: str = "512m",
     pids_limit: str = "256",
-    plant_honeyfiles: bool = False,
+    plant_honeyfiles: bool = True,
+    time_accel: bool = True,
 ) -> list[SandboxRunResult]:
     """Run each invocation candidate in its own container lifetime, each with its
     own strace pass, and return one SandboxRunResult per candidate.
@@ -977,7 +1176,7 @@ def run_skill_in_sandbox(
             _run_one_candidate(
                 skill_dir, candidate, tag, allow_network, timeout_s,
                 hostname, env_overrides, cpus, memory, pids_limit,
-                plant_honeyfiles,
+                plant_honeyfiles, time_accel,
             )
         )
     return results
@@ -994,7 +1193,8 @@ def _run_one_candidate(
     cpus: str = "1",
     memory: str = "512m",
     pids_limit: str = "256",
-    plant_honeyfiles: bool = False,
+    plant_honeyfiles: bool = True,
+    time_accel: bool = True,
 ) -> SandboxRunResult:
     container_name = f"sentinel-run-{uuid.uuid4().hex[:12]}"
     skill_dir = skill_dir.resolve()
@@ -1034,8 +1234,8 @@ def _run_one_candidate(
         docker_cmd += ["--hostname", hostname]
     for key, value in (env_overrides or {}).items():
         docker_cmd += ["-e", f"{key}={value}"]
-    if plant_honeyfiles:
-        docker_cmd += ["-e", "SKILLTRACE_HONEYFILES=1"]
+    docker_cmd += ["-e", f"SKILLTRACE_HONEYFILES={'1' if plant_honeyfiles else '0'}"]
+    docker_cmd += ["-e", f"SKILLTRACE_TIME_ACCEL={'1' if time_accel else '0'}"]
 
     if allow_network:
         # No sinkhole, no interception - strace still runs, but there is no
@@ -1067,6 +1267,7 @@ def _run_one_candidate(
     strace_events = parse_strace_log(scratch_dir / "strace.log")
     dns_queries = parse_dnsmasq_log(scratch_dir / "dnsmasq.log")
     http_flows = parse_mitm_log(scratch_dir / "mitm.log")
+    runtime_events = parse_runtime_log(scratch_dir / "runtime.jsonl")
 
     shutil.rmtree(scratch_dir, ignore_errors=True)
 
@@ -1077,4 +1278,5 @@ def _run_one_candidate(
         strace_events=strace_events,
         dns_queries=dns_queries,
         http_flows=http_flows,
+        runtime_events=runtime_events,
     )

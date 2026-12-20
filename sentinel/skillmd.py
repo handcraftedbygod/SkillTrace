@@ -603,6 +603,8 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
         # the candidate silently fails to open the real file instead of testing it.
         relative_path = path.relative_to(skill_dir).as_posix()
         parts = Path(relative_path).parts
+        if "node_modules" in parts:
+            continue
         if parts and parts[0] == ".git" and any(part in _GIT_INTERNAL_DIR_NAMES for part in parts[1:-1]):
             continue
         if _GIT_HOOK_SAMPLE_RE.match(relative_path):

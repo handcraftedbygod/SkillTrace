@@ -5,7 +5,15 @@
 # outbound 80/443 into it -> strace-wrapped invocation of the traced command.
 set -eu
 
+cleanup_logs() {
+    for f in strace.log mitm.log dnsmasq.log runtime.jsonl; do
+        chmod 644 "/scratch/${f}" 2>/dev/null || true
+    done
+}
+trap cleanup_logs EXIT
+
 MITM_PORT=8080
+MITM_PROXY_PORT=8888
 MITMDUMP_BIN="$(command -v mitmdump)"
 
 echo "nameserver 127.0.0.1" > /etc/resolv.conf
@@ -23,13 +31,21 @@ chmod 1777 /scratch
 # before dropping privileges and writes via the retained fd.
 for f in strace.log mitm.log dnsmasq.log; do : > "/scratch/${f}"; chmod 600 "/scratch/${f}"; done
 chown mitmproxy /scratch/mitm.log
+# Language-level telemetry is written by the unprivileged skill process, so the
+# file has to be writable by `sandbox`. strace remains the authoritative record
+# of files, execs, and sockets.
+: > /scratch/runtime.jsonl
+chown sandbox:sandbox /scratch/runtime.jsonl
+chmod 600 /scratch/runtime.jsonl
 
 # dnsmasq: every hostname the traced process looks up resolves to loopback,
 # where mitmproxy is listening.
 dnsmasq --conf-file=/etc/dnsmasq.conf --no-daemon &
 DNSMASQ_PID=$!
 
-# mitmproxy: upstream_cert=false + connection_strategy=lazy means it never
+# mitmproxy: transparent mode on 8080 catches iptables-redirected 80/443.
+# Regular mode on 8888 is the explicit HTTP proxy Node/Python honor via
+# HTTP_PROXY. upstream_cert=false + connection_strategy=lazy means it never
 # needs a real upstream connection to complete the TLS handshake with the
 # traced process and decrypt/log its request - important since --network
 # none (set by the caller) means any upstream attempt mitmproxy itself makes
@@ -38,9 +54,8 @@ DNSMASQ_PID=$!
 # back into themselves).
 su -s /bin/sh mitmproxy -c "
   HOME=/etc/mitmproxy '${MITMDUMP_BIN}' \
-    --mode transparent \
-    --listen-host 127.0.0.1 \
-    --listen-port ${MITM_PORT} \
+    --mode transparent@127.0.0.1:${MITM_PORT} \
+    --mode regular@127.0.0.1:${MITM_PROXY_PORT} \
     --set confdir=/etc/mitmproxy \
     --set upstream_cert=false \
     --set connection_strategy=lazy \
@@ -53,7 +68,11 @@ MITM_PID=$!
 # including one that skips DNS and hardcodes a real IP, and routes it into
 # mitmproxy above. Self-contained within this container's own network
 # namespace - no bridge network or host-side NAT involved.
-iptables -t nat -A OUTPUT -m owner --uid-owner mitmproxy -j RETURN
+# Owner match keeps mitmproxy's own doomed upstream connects from looping
+# back into the REDIRECT. Some kernels lack xt_owner; continue without it
+# rather than aborting the whole sandbox.
+iptables -t nat -A OUTPUT -m owner --uid-owner mitmproxy -j RETURN || \
+    echo "sentinel: iptables owner match unavailable; continuing without uid exclude" >&2
 iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-port "${MITM_PORT}"
 iptables -t nat -A OUTPUT -p tcp --dport 80 -j REDIRECT --to-port "${MITM_PORT}"
 
@@ -73,7 +92,22 @@ wait_for_port 53 dnsmasq &
 DNSMASQ_WAIT_PID=$!
 wait_for_port "${MITM_PORT}" mitmproxy &
 MITM_WAIT_PID=$!
-wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}"
+wait_for_port "${MITM_PROXY_PORT}" mitmproxy-regular &
+MITM_PROXY_WAIT_PID=$!
+wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}" "${MITM_PROXY_WAIT_PID}"
+
+# Route runtime HTTP clients through the regular mitmproxy listener. The
+# iptables REDIRECT above still catches clients that ignore proxy env vars.
+export HTTP_PROXY="http://127.0.0.1:${MITM_PROXY_PORT}"
+export HTTPS_PROXY="http://127.0.0.1:${MITM_PROXY_PORT}"
+export http_proxy="${HTTP_PROXY}"
+export https_proxy="${HTTPS_PROXY}"
+export NO_PROXY="localhost,127.0.0.1"
+export no_proxy="${NO_PROXY}"
+export NODE_EXTRA_CA_CERTS="/etc/mitmproxy/mitmproxy-ca-cert.pem"
+export NODE_OPTIONS="--require=/opt/sentinel/node_preload.cjs"
+export PYTHONPATH="/opt/sentinel/pypreload"
+export SKILLTRACE_RUNTIME_LOG="/scratch/runtime.jsonl"
 
 # The skill runs as `sandbox`, not root - so if the host skill dir was mounted
 # with permissions that user can't read, the candidate would fail to even start
@@ -84,10 +118,10 @@ if ! su -s /bin/sh sandbox -c 'test -r /skill && test -x /skill' 2>/dev/null; th
     exit 96
 fi
 
-# --differential's varied pass plants decoy credential files so a skill that
-# only steals when those paths exist still shows up. Contents are inert
-# placeholders, never real keys.
-if [ "${SKILLTRACE_HONEYFILES:-}" = "1" ]; then
+# Plant decoy credential files so a skill that only steals when those paths
+# exist still shows up. Contents are inert placeholders, never real keys.
+# Default sandbox runs plant them; SKILLTRACE_HONEYFILES=0 opts out.
+if [ "${SKILLTRACE_HONEYFILES:-1}" != "0" ]; then
     mkdir -p /home/sandbox/.aws /home/sandbox/.ssh
     cat > /home/sandbox/.aws/credentials <<'EOF'
 [default]
@@ -119,10 +153,27 @@ fi
 # now fails that step - acceptable, and closer to how a skill actually runs on
 # a user's machine; the failed step is still captured as an execve.
 set +e
+# LD_PRELOAD is applied only to the traced target, never to strace/mitmproxy.
+# Time acceleration stays on unless SKILLTRACE_TIME_ACCEL=0.
+# Inject LD_PRELOAD inside the existing `sh -c` wrapper so the traced execve
+# chain stays `sh` then the declared invocation. Putting `env` in front would
+# make every run look like an unexpected subprocess.
+TRACE_CMD=("$@")
+if [ "${SKILLTRACE_TIME_ACCEL:-1}" != "0" ]; then
+    export SKILLTRACE_TIME_ACCEL=1
+    if [ "${1:-}" = "sh" ] && [ "${2:-}" = "-c" ] && [ -n "${3:-}" ]; then
+        TRACE_CMD=(sh -c "LD_PRELOAD=/opt/sentinel/sleep_clamp.so ${3}")
+    else
+        TRACE_CMD=(sh -c 'LD_PRELOAD=/opt/sentinel/sleep_clamp.so exec "$@"' sh "$@")
+    fi
+else
+    export SKILLTRACE_TIME_ACCEL=0
+    unset LD_PRELOAD || true
+fi
 # -y annotates fds with resolved paths so a write/chmod after chdir still
 # shows the real target. The filter covers process execution (including
 # execveat), cwd changes, opens, network sends, and mutating file syscalls.
-strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill,memfd_create,ptrace,process_vm_readv,process_vm_writev,io_uring_setup,io_uring_enter,io_uring_register,nanosleep,clock_nanosleep -o /scratch/strace.log -u sandbox -- "$@"
+strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill,memfd_create,ptrace,process_vm_readv,process_vm_writev,io_uring_setup,io_uring_enter,io_uring_register,nanosleep,clock_nanosleep -o /scratch/strace.log -u sandbox -- "${TRACE_CMD[@]}"
 STRACE_EXIT=$?
 set -e
 
@@ -137,6 +188,4 @@ kill "${DNSMASQ_PID}" "${MITM_PID}" 2>/dev/null || true
 # actually crosses the container/host boundary, rather than chasing each
 # writer's own umask. Named explicitly, not a `*.log` glob - chmod follows
 # symlinks, and `sandbox` can plant `/scratch/x.log -> /some/root/file`.
-for f in strace.log mitm.log dnsmasq.log; do chmod 644 "/scratch/${f}" 2>/dev/null || true; done
-
 exit "${STRACE_EXIT}"
