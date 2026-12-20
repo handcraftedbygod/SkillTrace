@@ -73,7 +73,17 @@ from sentinel.correlation import apply_correlation
 from sentinel.mcp import scan_for_mcp_configs
 from sentinel.mcp_inspect import inspect_skill_mcp
 from sentinel.osv import check_skill_osv
-from sentinel.policy import ScanPolicy, apply_policy, load_policy
+from sentinel.policy import (
+    DEFAULT_CONFIG_TEMPLATE,
+    DEFAULT_WORKFLOW_TEMPLATE,
+    PolicyError,
+    ScanPolicy,
+    apply_policy_detailed,
+    discover_config_path,
+    load_config,
+    load_policy,
+    path_is_ignored,
+)
 from sentinel.semantic_review import (
     PROVIDER_CHOICES,
     SemanticReviewError,
@@ -121,6 +131,8 @@ _SCAN_EXAMPLES = [
     ),
     ("skilltrace scan ./my-skill --static --check-osv", "look up pinned dependency CVEs on OSV.dev"),
     ("skilltrace scan ./my-skill --static --inspect-mcp", "inspect live MCP tools/list metadata"),
+    ("skilltrace scan ./my-skill --config .skilltrace.yml", "apply a local policy-as-code file"),
+    ("skilltrace init", "write a starter .skilltrace.yml"),
 ]
 
 _EXIT_CODES = [
@@ -131,7 +143,7 @@ _EXIT_CODES = [
     (4, "Sandbox error"),
     (5, "--semantic-review requested without XAI_API_KEY or ANTHROPIC_API_KEY set"),
     (6, "--compare-to points at a baseline that couldn't be read/parsed"),
-    (7, "--policy points at a file that couldn't be read/parsed"),
+    (7, "--config/--policy points at a file that couldn't be read/parsed"),
 ]
 
 _EXIT_CODES_NOTE = (
@@ -305,10 +317,25 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     )
     behavior.add_argument(
         "--fail-threshold",
+        "--fail-on",
+        dest="fail_threshold",
         choices=FAIL_THRESHOLD_CHOICES,
         default=None,
         help="Exit non-zero if risk is at or above this severity (for CI gating). "
+        "Overrides fail_on from .skilltrace.yml when passed. "
         "With --compare-to, gates on new or escalated findings instead of the whole report",
+    )
+    config_group = behavior.add_mutually_exclusive_group()
+    config_group.add_argument(
+        "--config",
+        metavar="FILE",
+        help="Path to a .skilltrace.yml policy file. Errors if the file is missing. "
+        "Remote scans never load a config from inside the cloned repository",
+    )
+    config_group.add_argument(
+        "--no-config",
+        action="store_true",
+        help="Disable auto-discovery of .skilltrace.yml / .skilltrace.yaml",
     )
 
     output = scan.add_argument_group("Output")
@@ -377,8 +404,8 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     advanced.add_argument(
         "--policy",
         metavar="FILE",
-        help="YAML or JSON policy file for severity overrides, fingerprint suppressions, "
-        "and allowlisted domains. Loaded only when this flag is passed, never from the skill directory",
+        help="Legacy YAML or JSON policy file. Prefer --config / .skilltrace.yml. "
+        "Loaded only when this flag is passed",
     )
     advanced.add_argument(
         "--check-osv",
@@ -393,6 +420,31 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         "and inputSchema fields (opt-in, bounded timeout/page/byte budgets)",
     )
 
+    init = subparsers.add_parser(
+        "init",
+        help="Write a starter .skilltrace.yml (and optional GitHub Action workflow)",
+        parents=[common],
+        formatter_class=RichHelpFormatter,
+    )
+    init.add_argument(
+        "--dir",
+        metavar="PATH",
+        default=".",
+        help="Directory to write files into (default: current directory)",
+    )
+    init.add_argument(
+        "--github-action",
+        "--ci",
+        dest="github_action",
+        action="store_true",
+        help="Also write .github/workflows/skilltrace.yml wired to the composite action",
+    )
+    init.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing files",
+    )
+
     return parser
 
 
@@ -404,12 +456,13 @@ def _run_scan(args: argparse.Namespace) -> int:
     # is a one-time configuration problem; printing the same "set ANTHROPIC_API_KEY"
     # warning once per skill in a multi-hundred-skill collection scan would be noise
     # a user could easily miss, then wrongly assume --semantic-review actually ran.
-    policy: ScanPolicy | None = None
-    if getattr(args, "policy", None):
-        try:
-            policy = load_policy(Path(args.policy))
-        except SentinelError as exc:
-            print_error(stderr_console, str(exc))
+    if getattr(args, "config", None) and getattr(args, "policy", None):
+        print_error(stderr_console, "--config and --policy cannot be used together")
+        return 7
+    if getattr(args, "config", None):
+        config_file = Path(args.config).expanduser()
+        if not config_file.is_file():
+            print_error(stderr_console, f"--config file not found: {config_file}")
             return 7
 
     semantic_provider = None
@@ -430,6 +483,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     tmp = tempfile.TemporaryDirectory(prefix="skilltrace-")
     clone_root = None
     remote_source = None
+    policy: ScanPolicy | None = None
     try:
         tmpdir = tmp.name
         try:
@@ -455,11 +509,39 @@ def _run_scan(args: argparse.Namespace) -> int:
             if header:
                 stderr_console.print(header, style="dim")
 
+        try:
+            explicit = getattr(args, "config", None) or getattr(args, "policy", None)
+            config_path = discover_config_path(
+                explicit=explicit,
+                no_config=bool(getattr(args, "no_config", False)),
+                remote=clone_root is not None,
+                target_root=source_dir,
+                cwd=Path.cwd(),
+                clone_root=clone_root,
+            )
+            if config_path is not None:
+                if getattr(args, "policy", None) and not getattr(args, "config", None):
+                    policy = load_policy(config_path)
+                else:
+                    policy = load_config(config_path, strict=True)
+        except (PolicyError, SentinelError) as exc:
+            print_error(stderr_console, str(exc))
+            return 7
+
+        ignore_paths = list(policy.ignore_paths) if policy is not None else []
+        ignore_roots = [source_dir, Path.cwd()]
+
         # Most sources are a single skill (SKILL.md at source_dir's own root).
         # Some are collections - one repo bundling many skills, each in its own
         # subdirectory, with no root SKILL.md at all - see
         # skillmd.discover_skill_directories.
         skill_dirs = discover_skill_directories(source_dir)
+        if ignore_paths:
+            skill_dirs = [
+                skill_dir
+                for skill_dir in skill_dirs
+                if not path_is_ignored(skill_dir, ignore_paths, ignore_roots)
+            ]
         # Zero anywhere in the tree usually means this isn't an agent skill at
         # all (wrong path/URL, or an ordinary code repo) - worth a best-effort
         # static read of what's actually there rather than a hard stop, since
@@ -483,7 +565,10 @@ def _run_scan(args: argparse.Namespace) -> int:
         # a collection scan's progress table can show every row's real
         # "done/total" - including still-Queued ones - from the very first
         # frame, instead of totals only appearing once each skill starts.
-        bundled_files_by_dir = {d: discover_bundled_files(d) for d in skill_dirs}
+        bundled_files_by_dir = {
+            d: discover_bundled_files(d, ignore_paths=ignore_paths, ignore_roots=ignore_roots)
+            for d in skill_dirs
+        }
         # A file-less skill (pure prose, no bundled scripts) still counts as
         # one tick - otherwise a collection weighted toward those flashes
         # through with almost nothing to pace, and the budget either does
@@ -585,7 +670,13 @@ def _run_scan(args: argparse.Namespace) -> int:
                 with file_scan_progress(
                     stderr_console, len(bundled_files), quiet=args.quiet or progress is not None
                 ) as advance_file:
-                    heuristic_findings = run_heuristics(skill_dir, metadata, on_file=_on_file)
+                    heuristic_findings = run_heuristics(
+                        skill_dir,
+                        metadata,
+                        on_file=_on_file,
+                        ignore_paths=ignore_paths,
+                        ignore_roots=ignore_roots,
+                    )
                 if not bundled_files:
                     # _on_file above never fires for a file-less (pure prose)
                     # skill - give it the one tick it was budgeted for anyway,
@@ -798,8 +889,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                     source=remote_source,
                 )
                 if policy is not None:
-                    report.findings = apply_policy(report.findings, policy)
-                    report.risk_score, report.risk_level = compute_risk(report.findings)
+                    _apply_report_policy(report, policy, ignore_roots)
                 reports.append(report)
                 if progress:
                     progress.finish(idx - 1, report.risk_level, report.risk_score, len(report.findings))
@@ -826,8 +916,9 @@ def _run_scan(args: argparse.Namespace) -> int:
                         )
                     reports[0].findings.extend(extra)
                     if policy is not None:
-                        reports[0].findings = apply_policy(reports[0].findings, policy)
-                    reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+                        _apply_report_policy(reports[0], policy, ignore_roots)
+                    else:
+                        reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
 
             if getattr(args, "inspect_mcp", False) and reports and source_dir not in skill_dirs:
                 extra_mcp, extra_cov = inspect_skill_mcp(source_dir)
@@ -846,10 +937,14 @@ def _run_scan(args: argparse.Namespace) -> int:
                     if extra_cov.get("mcp_partial"):
                         reports[0].coverage["partial"] = True
                         reports[0].coverage["mcp_partial"] = True
-                    reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+                    if policy is not None:
+                        _apply_report_policy(reports[0], policy, ignore_roots)
+                    else:
+                        reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
 
             if len(reports) > 1:
-                correlated = apply_correlation(reports)
+                allowed = policy.domain_patterns() if policy is not None else None
+                correlated = apply_correlation(reports, allowed_domains=allowed)
                 if correlated:
                     for finding in correlated:
                         finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
@@ -857,7 +952,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                         )
                     if policy is not None:
                         for report in reports:
-                            report.findings = apply_policy(report.findings, policy)
+                            _apply_report_policy(report, policy, ignore_roots)
                     for report in reports:
                         report.risk_score, report.risk_level = compute_risk(report.findings)
 
@@ -977,6 +1072,15 @@ def _run_scan(args: argparse.Namespace) -> int:
         elapsed_s=time.time() - start_time,
         animation_s=animation_time_s,
     )
+    suppressed_total = sum(r.suppressed_count for r in reports)
+    if suppressed_total:
+        stderr_console.print(f"Suppressed findings: {suppressed_total}")
+    seen_warnings: set[str] = set()
+    for report in reports:
+        for warning in report.policy_warnings:
+            if warning not in seen_warnings:
+                seen_warnings.add(warning)
+                print_warning(stderr_console, warning)
 
     if had_parse_error:
         print_error(
@@ -986,8 +1090,12 @@ def _run_scan(args: argparse.Namespace) -> int:
         )
         return 2
 
-    if args.fail_threshold:
-        threshold = Severity(args.fail_threshold)
+    fail_threshold = args.fail_threshold
+    if fail_threshold is None and policy is not None and policy.fail_on is not None:
+        fail_threshold = policy.fail_on.value
+
+    if fail_threshold:
+        threshold = Severity(fail_threshold)
         analyzer_failed = any(
             f.category == "analyzer_error" or f.severity == Severity.CRITICAL
             for r in reports
@@ -1040,8 +1148,65 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "scan":
         return _run_scan(args)
+    if args.command == "init":
+        return _run_init(args)
 
     print_welcome(make_console(stderr=False, no_color=args.no_color))
+    return 0
+
+
+def _apply_report_policy(report, policy: ScanPolicy, roots: list[Path]) -> None:
+    already = {
+        (item.get("category"), item.get("source"), item.get("summary"))
+        for item in report.suppressed_findings
+    }
+    result = apply_policy_detailed(report.findings, policy, roots=roots)
+    report.findings = result.findings
+    for item in result.suppressed:
+        key = (item.get("category"), item.get("source"), item.get("summary"))
+        if key not in already:
+            report.suppressed_findings.append(item)
+            already.add(key)
+    report.expired_suppressions = [item.to_dict() for item in result.expired]
+    report.policy_warnings = list(result.warnings)
+    report.risk_score, report.risk_level = compute_risk(report.findings)
+
+
+def _run_init(args: argparse.Namespace) -> int:
+    stderr_console = make_console(stderr=True, no_color=args.no_color)
+    dest = Path(args.dir).expanduser()
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print_error(stderr_console, f"could not create {dest}: {exc}")
+        return 2
+
+    planned: list[tuple[Path, str]] = [(dest / ".skilltrace.yml", DEFAULT_CONFIG_TEMPLATE)]
+    if getattr(args, "github_action", False):
+        planned.append((dest / ".github" / "workflows" / "skilltrace.yml", DEFAULT_WORKFLOW_TEMPLATE))
+
+    existing = [path for path, _ in planned if path.exists()]
+    if existing and not args.force:
+        names = ", ".join(str(path) for path in existing)
+        print_error(
+            stderr_console,
+            f"refusing to overwrite existing file(s): {names} (pass --force to replace them)",
+        )
+        return 1
+
+    written: list[Path] = []
+    for path, contents in planned:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents, encoding="utf-8")
+        except OSError as exc:
+            print_error(stderr_console, f"could not write {path}: {exc}")
+            return 2
+        written.append(path)
+
+    stdout_console = make_console(stderr=False, no_color=args.no_color)
+    for path in written:
+        stdout_console.print(f"wrote {path}")
     return 0
 
 

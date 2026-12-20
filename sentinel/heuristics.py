@@ -2109,6 +2109,8 @@ def run_heuristics(
     skill_dir: Path,
     metadata: SkillMetadata | None = None,
     on_file: Callable[[str, int], None] | None = None,
+    ignore_paths: list[str] | None = None,
+    ignore_roots: list[Path] | None = None,
 ) -> list[Finding]:
     """Single entry point: run all static heuristics against a skill directory.
 
@@ -2129,7 +2131,9 @@ def run_heuristics(
     findings: list[Finding] = []
 
     try:
-        bundled_files = discover_bundled_files(skill_dir)
+        bundled_files = discover_bundled_files(
+            skill_dir, ignore_paths=ignore_paths, ignore_roots=ignore_roots
+        )
     except OSError as exc:
         return [
             Finding(
@@ -2282,4 +2286,15 @@ def run_heuristics(
             continue
         seen.add(key)
         deduped.append(finding)
+    if ignore_paths:
+        from sentinel.policy import path_is_ignored
+
+        roots = list(ignore_roots or [])
+        if skill_dir not in roots:
+            roots.append(skill_dir)
+        deduped = [
+            finding
+            for finding in deduped
+            if not path_is_ignored(finding.source, ignore_paths, roots)
+        ]
     return deduped

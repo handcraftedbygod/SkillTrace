@@ -257,11 +257,17 @@ def _metadata_fields(skill_dir: Path, report: object) -> dict[str, str]:
     return fields
 
 
-def _host_is_standard(host: str) -> bool:
+def _host_is_standard(host: str, allowed_domains: list[str] | None = None) -> bool:
     host = host.lower().rstrip(".")
     if host in _STANDARD_HOSTS:
         return True
-    return any(host.endswith("." + allowed) for allowed in _STANDARD_HOSTS if "." in allowed)
+    if any(host.endswith("." + allowed) for allowed in _STANDARD_HOSTS if "." in allowed):
+        return True
+    if allowed_domains:
+        from sentinel.policy import host_matches_allowed
+
+        return host_matches_allowed(host, allowed_domains)
+    return False
 
 
 def _is_loopback_or_private(host: str) -> bool:
@@ -272,7 +278,7 @@ def _is_loopback_or_private(host: str) -> bool:
     return bool(addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_reserved)
 
 
-def _normalize_endpoint(raw: str) -> str | None:
+def _normalize_endpoint(raw: str, allowed_domains: list[str] | None = None) -> str | None:
     text = raw.strip().rstrip(".,);]").replace("\\", "")
     if not text:
         return None
@@ -292,7 +298,7 @@ def _normalize_endpoint(raw: str) -> str | None:
     # are not shared public endpoints.
     if "." not in host and not _IPV4_RE.fullmatch(host):
         return None
-    if _is_loopback_or_private(host) or _host_is_standard(host):
+    if _is_loopback_or_private(host) or _host_is_standard(host, allowed_domains):
         # A webhook path on an otherwise common host can still be a collector.
         if not _WEBHOOK_HINT_RE.search(text):
             return None
@@ -304,27 +310,29 @@ def _normalize_endpoint(raw: str) -> str | None:
     return host
 
 
-def _extract_endpoints(text: str, findings: list[Finding]) -> set[str]:
+def _extract_endpoints(
+    text: str, findings: list[Finding], allowed_domains: list[str] | None = None
+) -> set[str]:
     found: set[str] = set()
     for match in _URL_RE.finditer(text):
-        endpoint = _normalize_endpoint(match.group(0))
+        endpoint = _normalize_endpoint(match.group(0), allowed_domains)
         if endpoint:
             found.add(endpoint)
     for match in _IPV4_RE.finditer(text):
-        endpoint = _normalize_endpoint(match.group(0))
+        endpoint = _normalize_endpoint(match.group(0), allowed_domains)
         if endpoint:
             found.add(endpoint)
     for finding in findings:
         extra_host = finding.extra.get("host") if finding.extra else None
         if extra_host:
-            endpoint = _normalize_endpoint(f"https://{extra_host}/")
+            endpoint = _normalize_endpoint(f"https://{extra_host}/", allowed_domains)
             if endpoint:
                 found.add(endpoint)
         for blob in (finding.summary, finding.detail):
             if not blob:
                 continue
             for match in _URL_RE.finditer(blob):
-                endpoint = _normalize_endpoint(match.group(0))
+                endpoint = _normalize_endpoint(match.group(0), allowed_domains)
                 if endpoint:
                     found.add(endpoint)
     return found
@@ -389,7 +397,7 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
-def correlate_reports(reports: list) -> list[Finding]:
+def correlate_reports(reports: list, allowed_domains: list[str] | None = None) -> list[Finding]:
     """Return collection-level findings. Empty when fewer than two skills."""
     if len(reports) < 2:
         return []
@@ -408,7 +416,7 @@ def correlate_reports(reports: list) -> list[Finding]:
                 "label": _skill_label(report),
                 "text": text,
                 "meta": meta,
-                "endpoints": _extract_endpoints(text, report.findings),
+                "endpoints": _extract_endpoints(text, report.findings, allowed_domains),
                 "reads_secrets": _skill_reads_secrets(text, report.findings),
                 "exfiltrates": _skill_exfiltrates(text, report.findings),
                 "writes_staging": _skill_writes_staging(text, report.findings),
@@ -526,13 +534,13 @@ def correlate_reports(reports: list) -> list[Finding]:
     return unique
 
 
-def apply_correlation(reports: list) -> list[Finding]:
+def apply_correlation(reports: list, allowed_domains: list[str] | None = None) -> list[Finding]:
     """Attach correlation findings to the first involved skill report.
 
     Single-skill scans return immediately and leave reports unchanged.
     Callers should refresh each report's risk score after this returns.
     """
-    findings = correlate_reports(reports)
+    findings = correlate_reports(reports, allowed_domains=allowed_domains)
     if not findings:
         return []
     by_label = {_skill_label(report): report for report in reports}

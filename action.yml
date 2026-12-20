@@ -53,6 +53,10 @@ inputs:
     description: "Additional raw arguments appended to `skilltrace scan`."
     required: false
     default: ""
+  config:
+    description: "Path to a .skilltrace.yml policy file. Forwarded as --config when set."
+    required: false
+    default: ""
 
 outputs:
   verdict:
@@ -126,12 +130,14 @@ runs:
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_COMPARE_TO: ${{ steps.baseline.outputs.compare_to }}
+        INPUT_CONFIG: ${{ inputs.config }}
       run: |
         args=( "$INPUT_PATH" --sarif -o "$INPUT_SARIF_FILE" --json-output "$INPUT_REPORT_FILE" --pr-comment skilltrace-pr.md )
         if [ -n "$INPUT_FAIL_THRESHOLD" ]; then args+=( --fail-threshold "$INPUT_FAIL_THRESHOLD" ); fi
         if [ "$INPUT_STATIC" = "true" ]; then args+=( --static ); fi
         if [ "$INPUT_SEMANTIC_REVIEW" = "true" ]; then args+=( --semantic-review ); fi
         if [ -n "$INPUT_COMPARE_TO" ]; then args+=( --compare-to "$INPUT_COMPARE_TO" ); fi
+        if [ -n "$INPUT_CONFIG" ]; then args+=( --config "$INPUT_CONFIG" ); fi
         # shellcheck disable=SC2086
         skilltrace scan "${args[@]}" $INPUT_EXTRA_ARGS
 

@@ -106,7 +106,31 @@ skilltrace scan ./my-skill --static --compare-to prior-report.json --fail-thresh
 skilltrace scan ./my-skill --static --check-osv
 skilltrace scan ./my-skill --static --inspect-mcp
 skilltrace scan ./my-skill --no-time-accel   # keep real sleep durations in the sandbox
+skilltrace init
+skilltrace scan ./my-skill --config .skilltrace.yml
 ```
+
+`skilltrace init` writes a commented `.skilltrace.yml` in the current directory (`--dir` to pick another). `--github-action` (or `--ci`) also writes `.github/workflows/skilltrace.yml`. Existing files are left alone unless `--force` is passed.
+
+A local scan auto-loads `.skilltrace.yml` or `.skilltrace.yaml` from the target root, then from the current working directory. `--config` wins over auto-discovery; `--no-config` turns discovery off. A remote URL scan never reads a config file from inside the cloned repository: only `--config` or a file in the caller's working directory applies.
+
+```yaml
+version: 1
+fail_on: high
+allowed_domains:
+  - api.mycompany.com
+  - "*.internal.corp"
+ignore_paths:
+  - docs/examples/**
+  - tests/fixtures/**
+suppressions:
+  - rule: dependency_typosquat
+    path: scripts/install.sh
+    reason: Documented installer typo, tracked in ISSUE-123
+    expires: 2027-12-31
+```
+
+`reason` is required on every suppression. Active suppressions drop matching findings from the verdict and still show up in the JSON report as `suppressed_findings` / `suppressed_count`. An expired suppression does not apply and is reported as a warning.
 
 A single git URL can also point at a collection repo, one repo bundling many skills, each in its own subdirectory, with no `SKILL.md` at the root. SkillTrace finds every one of them and scans each independently (see `sentinel/skillmd.py`'s `discover_skill_directories`), turning the report into a list of per-skill reports instead of a single one. After a multi-skill scan, a correlation pass looks across the collection for split data-relay pairs (one skill reads credentials or sensitive files, another sends data out or writes to a shared staging path), the same unusual host, IP, or webhook appearing in more than one skill, and trigger text written to steal routing from another skill. Those findings show up in the CLI summary, JSON, Markdown, HTML, and SARIF. A single-skill scan is unchanged. On a real terminal this renders as a live-updating table, one row per skill with its status, files scanned, issues found so far, risk verdict, and a fill-as-it-scans progress bar, so a large collection scan isn't a silent black box (see the [Demo](#demo) below for exactly what this looks like). Anywhere else, piped output, CI, `--quiet`, it falls back to a plain per-skill line instead (`[3/87] scanning some-skill... -> LOW (0)`). This includes skills nested under a conventional agent-tool install directory (`.claude/skills/`, `.agents/skills/`, `.gemini/skills/`, `.cursor/skills/`, `.codex/skills/`, `.grok/skills/`, `.openclaw/skills/`); plain dot-directory exclusion would otherwise make them invisible, which is exactly how a real third-party malicious sample was structured (see below). `.grok/skills/` is the Grok Build Terminal UI location; the Agents Window uses `.agents/skills/` and `.cursor/skills/`, which were already discovered. Rule layouts such as `.cursor/rules/*.mdc`, `.claude/rules/`, and `.grok/rules/` are discovered the same way, and MCP configs (`mcp.json`, `.mcp.json`, `claude_desktop_config.json`) are checked for suspicious launchers, poisoned tool descriptions, and shadowing. `SKILL.md`'s filename match is also case-insensitive, since a real sample in the wild used `skill.md`.
 
@@ -306,6 +330,7 @@ jobs:
           fail-threshold: high
           upload-sarif: true
           comment-on-pr: true
+          config: .skilltrace.yml
 ```
 
 It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a SARIF report to **GitHub code scanning** - findings then show up as inline PR annotations and as tracked alerts in the repo's Security tab, deduplicated across scans (a runtime `network_request` to an unknown host becomes a code-scanning alert on the PR that added the skill). `github/codeql-action/upload-sarif` is invoked for you. On a pull request, `comment-on-pr` writes a sticky Markdown summary (updated in place on later pushes) and `--compare-to` defaults to the PR base commit, so the comment can show new, resolved, and unchanged findings. The action also sets `verdict`, `findings-count`, `new-findings-count`, `sarif-file`, and `report-file`. For a hand-rolled workflow instead, see [`.github/workflows/skill-ci.yml.example`](.github/workflows/skill-ci.yml.example); GitHub-hosted runners have Docker working by default.

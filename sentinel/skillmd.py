@@ -564,7 +564,11 @@ _GIT_INTERNAL_DIR_NAMES = {"objects", "lfs", "modules"}
 _GIT_HOOK_SAMPLE_RE = re.compile(r"^\.git/hooks/[^/]+\.sample$")
 
 
-def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
+def discover_bundled_files(
+    skill_dir: Path,
+    ignore_paths: list[str] | None = None,
+    ignore_roots: list[Path] | None = None,
+) -> list[BundledFile]:
     """Walk skill_dir (excluding SKILL.md and most leaf dotfiles), classifying
     scripts vs. resources.
 
@@ -602,6 +606,16 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
         # hosts (e.g. "scripts\\format.py"), which isn't a valid path on Linux - 
         # the candidate silently fails to open the real file instead of testing it.
         relative_path = path.relative_to(skill_dir).as_posix()
+        if ignore_paths:
+            from sentinel.policy import path_is_ignored
+
+            roots = list(ignore_roots or [])
+            if skill_dir not in roots:
+                roots.append(skill_dir)
+            if path_is_ignored(path, ignore_paths, roots) or path_is_ignored(
+                relative_path, ignore_paths, roots
+            ):
+                continue
         parts = Path(relative_path).parts
         if "node_modules" in parts:
             continue
