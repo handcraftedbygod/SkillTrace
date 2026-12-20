@@ -824,6 +824,7 @@ class Report:
     allowed_tools: list[str] = field(default_factory=list)
     coverage: dict = field(default_factory=dict)
     comparison: dict | None = None
+    source: dict | None = None
 
     def to_dict(self) -> dict:
         payload = {
@@ -842,6 +843,8 @@ class Report:
         }
         if self.comparison is not None:
             payload["comparison"] = self.comparison
+        if self.source is not None:
+            payload["source"] = self.source
         return payload
 
     @classmethod
@@ -857,6 +860,7 @@ class Report:
         allowed_tools = data.get("allowed_tools") or []
         coverage = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
         comparison = data.get("comparison") if isinstance(data.get("comparison"), dict) else None
+        source = data.get("source") if isinstance(data.get("source"), dict) else None
         invocations = data.get("invocations") or []
         return cls(
             skill_path=str(data.get("skill_path", "")),
@@ -872,6 +876,7 @@ class Report:
             allowed_tools=[str(item) for item in allowed_tools],
             coverage=coverage,
             comparison=comparison,
+            source=source,
         )
 
 
@@ -1254,6 +1259,7 @@ def build_report(
     semantic_review_ran: bool = False,
     sandbox_ran: bool = False,
     coverage: dict | None = None,
+    source: dict | None = None,
 ) -> Report:
     all_findings = list(heuristic_findings)
     for result in sandbox_results or []:
@@ -1276,7 +1282,29 @@ def build_report(
         sandbox_ran=sandbox_ran,
         allowed_tools=normalize_allowed_tools(metadata.allowed_tools),
         coverage=coverage or {},
+        source=source,
     )
+
+
+def source_header(source: dict | None) -> str | None:
+    if not source:
+        return None
+    repo = source.get("repo_url") or source.get("target") or ""
+    commit = str(source.get("commit") or "")
+    short = commit[:7] if commit else ""
+    parts = [part for part in (repo, short) if part]
+    header = " @ ".join(parts) if len(parts) == 2 else (parts[0] if parts else "")
+    subpath = source.get("subpath")
+    if header and subpath:
+        header = f"{header} ({subpath})"
+    return header or None
+
+
+def _source_header(source: dict | None) -> str | None:
+    header = source_header(source)
+    if not header:
+        return None
+    return f"**Source:** `{header}`"
 
 
 def render_json(report: Report) -> str:
@@ -1293,6 +1321,10 @@ def render_markdown(report: Report) -> str:
     lines: list[str] = []
     lines.append(f"# SkillTrace report: {report.skill_name or report.skill_path}")
     lines.append("")
+    source_line = _source_header(report.source)
+    if source_line:
+        lines.append(source_line)
+        lines.append("")
     if report.skill_description:
         lines.append(f"> {report.skill_description}")
         lines.append("")

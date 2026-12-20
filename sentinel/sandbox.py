@@ -135,31 +135,9 @@ def build_sandbox_image(docker_dir: Path = DOCKER_DIR, tag: str = IMAGE_TAG) -> 
 def resolve_skill_source(path_or_url: str, workdir: Path) -> Path:
     """Return a local directory for the skill: clones path_or_url if it looks like a
     git URL, otherwise treats it as an existing local path."""
-    if re.match(r"^(https?://|git://|git@|ssh://)", path_or_url):
-        dest = workdir / "skill-source"
-        try:
-            result = subprocess.run(
-                # `--` so a URL that starts with `-` can't be read as a git flag;
-                # GIT_TERMINAL_PROMPT=0 so a private/auth-required URL fails fast
-                # instead of blocking on a credential prompt with no TTY.
-                ["git", "clone", "--depth", "1", "--", path_or_url, str(dest)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=180,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise SentinelError(f"Timed out cloning {path_or_url} after 180s") from exc
-        if result.returncode != 0:
-            raise SentinelError(f"Failed to clone {path_or_url}:\n{result.stderr}")
-        return dest
+    from sentinel.remote import resolve_scan_target
 
-    local_path = Path(path_or_url).expanduser().resolve()
-    if not local_path.is_dir():
-        raise SentinelError(f"{local_path} is not a directory")
-    return local_path
+    return resolve_scan_target(path_or_url, workdir).path
 
 
 # --- invocation candidates -------------------------------------------------
