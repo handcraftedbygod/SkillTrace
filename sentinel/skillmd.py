@@ -19,7 +19,7 @@ HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl"}
 
 USAGE_HEADING_RE = re.compile(r"^#{1,6}\s*(usage|examples?)\b", re.IGNORECASE)
-FENCED_CODE_RE = re.compile(r"```(?:[\w+-]*)\n(.*?)```", re.DOTALL)
+FENCED_CODE_RE = re.compile(r"(?:```|~~~)(?:[\w+-]*)\n(.*?)(?:```|~~~)", re.DOTALL)
 SHELL_PROMPT_RE = re.compile(r"^\s*\$\s+(.+)$", re.MULTILINE)
 
 # Doc-style fill-in-the-blank placeholders (<owner>, __REPO__, {baseDir}) are
@@ -227,6 +227,15 @@ def _split_tool_tokens(text: str) -> list[str]:
     return tokens
 
 
+def _declared_allowed_tools(raw_frontmatter: dict) -> object:
+    """Return allowed-tools only. disallowed-tools must never be treated as a grant."""
+    if "allowed-tools" in raw_frontmatter:
+        return raw_frontmatter.get("allowed-tools")
+    if "allowed_tools" in raw_frontmatter:
+        return raw_frontmatter.get("allowed_tools")
+    return None
+
+
 def normalize_allowed_tools(raw: object) -> list[str]:
     """allowed-tools is commonly a YAML list, but a single space-separated
     string (possibly naming several tools at once) is also a real documented
@@ -376,7 +385,8 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
         name=raw_frontmatter.get("name"),
         description=raw_frontmatter.get("description"),
         license=raw_frontmatter.get("license"),
-        allowed_tools=raw_frontmatter.get("allowed-tools") or raw_frontmatter.get("allowed_tools"),
+        # disallowed-tools is a deny list, never a declared/allowed capability.
+        allowed_tools=_declared_allowed_tools(raw_frontmatter),
         when_to_use=raw_frontmatter.get("when-to-use") or raw_frontmatter.get("when_to_use"),
         paths=raw_frontmatter.get("paths"),
         raw_frontmatter=raw_frontmatter,
@@ -469,6 +479,8 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
                 loaded = yaml.safe_load(match.group(1)) or {}
             except yaml.YAMLError:
                 loaded = {}
+                if not raw_frontmatter:
+                    raw_frontmatter = {"_frontmatter_warning": f"Malformed YAML frontmatter in {rule_file.name}"}
             if isinstance(loaded, dict) and not raw_frontmatter:
                 raw_frontmatter = loaded
                 name = loaded.get("name") or loaded.get("description") or rule_file.stem
@@ -485,6 +497,9 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
         raw_frontmatter=raw_frontmatter,
         body="\n\n".join(bodies),
         path=first_path,
+        frontmatter_warning=raw_frontmatter.get("_frontmatter_warning")
+        if isinstance(raw_frontmatter, dict)
+        else None,
     )
 
 
@@ -594,14 +609,28 @@ def discover_bundled_files(skill_dir: Path) -> list[BundledFile]:
             continue
         is_executable = bool(path.stat().st_mode & 0o111)
         file_has_shebang = has_shebang(path)
-        if path.name.startswith(".") and (
-            not is_known_secret_dotfile(path.name) or is_executable or file_has_shebang
-        ):
-            continue
         is_script = path.suffix in SCRIPT_EXTENSIONS or is_executable or file_has_shebang
-        # Under .git, only keep script-like files. Config/HEAD/index are VCS
-        # metadata, not skill payload, and a clone always ships them.
-        if parts and parts[0] == ".git" and not is_script:
+        hidden_leaf = path.name.startswith(".")
+        if hidden_leaf:
+            if is_known_secret_dotfile(path.name):
+                # Secret dotfiles stay bundled only when they are ordinary
+                # credential files. A shebang or exec bit means they are a
+                # hidden executable, handled by that check instead.
+                if is_executable or file_has_shebang:
+                    continue
+            elif not is_script:
+                continue
+        # Under .git, keep script-like files plus hooks and config so a
+        # core.fsmonitor redirect or an active hook is not skipped wholesale.
+        git_inspect = (
+            parts
+            and parts[0] == ".git"
+            and (
+                relative_path == ".git/config"
+                or relative_path.startswith(".git/hooks/")
+            )
+        )
+        if parts and parts[0] == ".git" and not is_script and not git_inspect:
             continue
         results.append(
             BundledFile(

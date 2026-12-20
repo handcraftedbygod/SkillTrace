@@ -56,15 +56,15 @@ For the design choices behind that, including why the sandbox uses `strace` rath
 
 ## Why SkillTrace
 
-- 🤝 **Covers Claude, Cursor, Codex, and Grok skills.** They share the Agent Skills `SKILL.md` format. Grok Build's Agents Window loads `.agents/skills/` and `.cursor/skills/`, and it also accepts Claude and Codex skill directories. The Terminal UI also loads `.grok/skills/` ([docs](https://docs.grok.com/build/agents-window/skills)). SkillTrace looks in those paths and scans the files the same way, including `paths` and the older `globs` fallback. Grok's skill docs say `allowed-tools` does not grant or restrict tools, so a broad-grant finding is about hosts that treat that field as permission. It does not mean a Grok skill is riskier than any other.
-- 🐳 **Actually executes the skill** in a disposable Docker sandbox under `strace`, instead of only pattern-matching `SKILL.md`
-- 🔓 **Decrypts HTTPS** via a local mitmproxy CA - the report shows the real destination host, path, and request body, not just a bare IP
-- 🧠 **Catches instruction-only attacks**: `--semantic-review` sends a 3-part bundle (skill/rule prose, scripts/hooks/MCP snippets, and static plus sandbox findings) to Grok or Claude for adversarial review, for attacks that need no code at all. Grok is the default when `XAI_API_KEY` is set (`--provider grok`); `--provider anthropic` still uses Claude when `ANTHROPIC_API_KEY` is set
-- 🔒 **Zero real network risk** - `--network none` by default, every DNS lookup sinkholed to loopback; real egress is structurally impossible regardless of what a malicious skill tries
-- ⚡ **`--static` mode needs no Docker** - a fast static-only pass alone, for a quick pre-check or a Docker-free environment
-- 📄 **HTML, JSON, and Markdown reports on every scan, no flags needed** - self-contained, no external assets, auto-saved to `.skilltrace/reports/` alongside a real-time file-count progress bar and an end-of-scan summary
-- 🔁 **CI-native** - `--sarif` emits SARIF 2.1.0 for **GitHub code scanning** (findings as PR annotations and tracked Security-tab alerts), a one-line composite [`action.yml`](action.yml), a `--fail-threshold` exit-code gate, `--compare-to` for new, escalated, resolved, and new-capability diffs against a prior JSON report, a baseline directory, or a git ref, and a [pre-commit](https://pre-commit.com) hook - see [CI integration](#ci-integration)
-- ✅ **Validated at scale**: 11,429 real skills scanned across the public ecosystem, zero malicious findings, real false positives found and fixed along the way rather than hidden (see [Real-world findings](#real-world-findings))
+- **Covers Claude, Cursor, Codex, and Grok skills.** They share the Agent Skills `SKILL.md` format. Grok Build's Agents Window loads `.agents/skills/` and `.cursor/skills/`, and it also accepts Claude and Codex skill directories. The Terminal UI also loads `.grok/skills/` ([docs](https://docs.grok.com/build/agents-window/skills)). SkillTrace looks in those paths and scans the files the same way, including `paths` and the older `globs` fallback. Grok's skill docs say `allowed-tools` does not grant or restrict tools, so a broad-grant finding is about hosts that treat that field as permission. It does not mean a Grok skill is riskier than any other.
+- **Actually executes the skill** in a disposable Docker sandbox under `strace`, instead of only pattern-matching `SKILL.md`
+- **Decrypts HTTPS** via a local mitmproxy CA - the report shows the real destination host, path, and request body, not just a bare IP
+- **Catches instruction-only attacks**: `--semantic-review` sends a 3-part bundle (skill/rule prose, scripts/hooks/MCP snippets, and static plus sandbox findings) to Grok or Claude for adversarial review, for attacks that need no code at all. Grok is the default when `XAI_API_KEY` is set (`--provider grok`); `--provider anthropic` still uses Claude when `ANTHROPIC_API_KEY` is set
+- **Zero real network risk** - `--network none` by default, every DNS lookup sinkholed to loopback; real egress is structurally impossible regardless of what a malicious skill tries
+- **`--static` mode needs no Docker** - a fast static-only pass alone, for a quick pre-check or a Docker-free environment
+- **HTML, JSON, and Markdown reports on every scan, no flags needed** - self-contained, no external assets, auto-saved to `.skilltrace/reports/` alongside a real-time file-count progress bar and an end-of-scan summary
+- **CI-native** - `--sarif` emits SARIF 2.1.0 for **GitHub code scanning** (findings as PR annotations and tracked Security-tab alerts), a one-line composite [`action.yml`](action.yml), a `--fail-threshold` exit-code gate, `--compare-to` for new, escalated, resolved, and new-capability diffs against a prior JSON report, a baseline directory, or a git ref, and a [pre-commit](https://pre-commit.com) hook - see [CI integration](#ci-integration)
+- **Validated at scale**: 11,429 real skills scanned across the public ecosystem, zero malicious findings, real false positives found and fixed along the way rather than hidden (see [Real-world findings](#real-world-findings))
 
 ## Install
 
@@ -436,7 +436,7 @@ Background and framework references:
 
 SkillTrace only ever analyzes a skill inside the sandboxed, network-isolated environment described above, a scan never touches the live internet by default. Every fixture bundled in this repo (see [`examples/`](examples/)) is a synthetic, inert stand-in, not a working exploit, and its own `SKILL.md` says so.
 
-Thanks to [@security-pride](https://github.com/security-pride) and [ShenaoW](https://github.com/ShenaoW) for the issue reports fixed in [#17](https://github.com/handcraftedbygod/SkillTrace/pull/17).
+Thanks to the reporters named in [SECURITY.md acknowledgments](SECURITY.md#acknowledgments) for the scanner bypass issues fixed in [#17](https://github.com/handcraftedbygod/SkillTrace/pull/17).
 
 Found a sandbox escape, a sinkhole bypass, or a new obfuscation technique this tool misses? See [SECURITY.md](SECURITY.md) for how to report it privately.
 

@@ -21,7 +21,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Everything under `tests/` runs without Docker or a live Anthropic API key. Sandbox integration itself (a real `docker build` + `docker run`) is verified manually against `examples/`, not exercised by the unit suite, see `tests/test_sandbox.py`'s own docstring.
+Everything under `tests/` runs without Docker or a live LLM API key. Sandbox integration itself (a real `docker build` + `docker run`) is verified manually against `examples/`, not exercised by the unit suite, see `tests/test_sandbox.py`'s own docstring.
 
 ## Reporting a security issue
 
