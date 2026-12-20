@@ -45,6 +45,7 @@ def test_package_discovery_excludes_tests_and_benchmarks():
     assert find["include"] == ["sentinel*"]
     assert "benchmarks*" in find["exclude"]
     assert "tests*" in find["exclude"]
+    assert _pyproject()["tool"]["pytest"]["ini_options"]["pythonpath"] == ["."]
 
 
 def test_sandbox_runtime_files_exist_for_packaging():

@@ -66,3 +66,4 @@ sentinel = ["docker/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
