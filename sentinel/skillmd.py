@@ -387,6 +387,107 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
     )
 
 
+# Cursor / Claude / Grok rule files live next to skills, not inside SKILL.md.
+# `.mdc` is Cursor's rule format; Claude and Grok also load markdown rules
+# from `.claude/rules/` and `.grok/rules/`.
+RULE_FILE_SUFFIXES = {".mdc", ".md"}
+RULE_DIR_NAMES = {"rules"}
+AGENT_LAYOUT_MARKERS = {
+    "hooks.json",
+    "settings.json",
+    "settings.local.json",
+    "mcp.json",
+    ".mcp.json",
+    "claude_desktop_config.json",
+}
+
+
+def is_rule_directory(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    if path.name.lower() not in RULE_DIR_NAMES and path.suffix.lower() not in RULE_FILE_SUFFIXES:
+        # A rules/ dir, or a parent that directly holds .mdc files.
+        pass
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        return False
+    return any(
+        entry.is_file()
+        and not entry.is_symlink()
+        and (entry.suffix.lower() == ".mdc" or (path.name.lower() == "rules" and entry.suffix.lower() in RULE_FILE_SUFFIXES))
+        for entry in entries
+    )
+
+
+def is_agent_layout_directory(path: Path) -> bool:
+    """True for .cursor/.claude/.grok (and nested hooks/) that ship rules,
+    hooks, or MCP config even when no SKILL.md is present."""
+    if not path.is_dir():
+        return False
+    if is_rule_directory(path):
+        return True
+    try:
+        names = {entry.name.lower() for entry in path.iterdir()}
+    except OSError:
+        return False
+    if names & {n.lower() for n in AGENT_LAYOUT_MARKERS}:
+        return True
+    hooks = path / "hooks"
+    return hooks.is_dir()
+
+
+def discover_rule_files(rule_dir: Path) -> list[Path]:
+    if not rule_dir.is_dir():
+        return []
+    found = []
+    for entry in sorted(rule_dir.iterdir()):
+        if not entry.is_file() or entry.is_symlink():
+            continue
+        if entry.suffix.lower() == ".mdc" or (
+            rule_dir.name.lower() == "rules" and entry.suffix.lower() in RULE_FILE_SUFFIXES
+        ):
+            found.append(entry)
+    return found
+
+
+def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
+    """Treat a Cursor/Claude/Grok rules directory as a scan unit. Frontmatter
+    from the first rule file supplies name/description when present."""
+    files = discover_rule_files(rule_dir)
+    bodies: list[str] = []
+    name = rule_dir.name
+    description = None
+    raw_frontmatter: dict = {}
+    first_path = files[0] if files else rule_dir
+    for rule_file in files:
+        text = rule_file.read_text(encoding="utf-8-sig", errors="replace")
+        match = FRONTMATTER_RE.match(text)
+        body = text
+        if match is not None:
+            try:
+                loaded = yaml.safe_load(match.group(1)) or {}
+            except yaml.YAMLError:
+                loaded = {}
+            if isinstance(loaded, dict) and not raw_frontmatter:
+                raw_frontmatter = loaded
+                name = loaded.get("name") or loaded.get("description") or rule_file.stem
+                description = loaded.get("description")
+            body = match.group(2)
+        bodies.append(f"# {rule_file.name}\n{body}")
+    return SkillMetadata(
+        name=str(name) if name else rule_dir.name,
+        description=description,
+        license=None,
+        allowed_tools=None,
+        when_to_use=None,
+        paths=raw_frontmatter.get("paths") or raw_frontmatter.get("globs"),
+        raw_frontmatter=raw_frontmatter,
+        body="\n\n".join(bodies),
+        path=first_path,
+    )
+
+
 def discover_skill_directories(root: Path) -> list[Path]:
     """Find every directory under root that directly contains a SKILL.md
     (case-insensitive), skipping hidden/dot directories - except the known
@@ -394,6 +495,11 @@ def discover_skill_directories(root: Path) -> list[Path]:
     real installed-skill locations, not VCS/CI/build-artifact noise - and
     skipping conventional test-scaffolding directories (TEST_SCAFFOLDING_DIR_NAMES),
     which hold some other project's own test fixtures, not real skills.
+
+    Also returns Cursor/Claude/Grok rule directories (`.cursor/rules/`,
+    `.claude/rules/`, `.grok/rules/`) and agent-layout dirs that ship hooks
+    or MCP config without a SKILL.md, so those layouts are scanned instead of
+    disappearing behind the SKILL.md-only rule.
 
     Most repos are a single skill (SKILL.md at root, returned as a 1-item list).
     Some are collections - one repo bundling many skills, each in its own
@@ -408,9 +514,24 @@ def discover_skill_directories(root: Path) -> list[Path]:
             if (not d.startswith(".") or d in KNOWN_SKILL_INSTALL_DIRS)
             and d.lower() not in TEST_SCAFFOLDING_DIR_NAMES
         ]
+        current = Path(dirpath)
         if any(f.lower() == "skill.md" for f in filenames):
-            found.append(Path(dirpath))
-    return sorted(found)
+            found.append(current)
+            continue
+        parent_name = current.parent.name if current.parent != current else ""
+        under_agent_dir = current.name in KNOWN_SKILL_INSTALL_DIRS or parent_name in KNOWN_SKILL_INSTALL_DIRS
+        if under_agent_dir and is_rule_directory(current):
+            found.append(current)
+    # Keep discovery stable and unique.
+    unique = []
+    seen = set()
+    for path in sorted(found):
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        unique.append(path)
+    return unique
 
 
 @dataclass

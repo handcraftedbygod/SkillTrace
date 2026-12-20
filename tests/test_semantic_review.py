@@ -44,6 +44,7 @@ def _tool_use_response(findings: list[dict]) -> dict:
 
 def test_raises_unavailable_error_without_api_key(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
     with pytest.raises(SemanticReviewUnavailableError):
         review_skill_instructions("probe", "desc", "body")
 

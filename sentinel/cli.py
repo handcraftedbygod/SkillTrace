@@ -33,17 +33,20 @@ from sentinel.console import (
     print_warning,
     print_welcome,
 )
-from sentinel.findings import Finding, Severity
-from sentinel.heuristics import run_heuristics
+from sentinel.findings import Confidence, Finding, Severity
+from sentinel.heuristics import run_heuristics, scan_for_hook_configs
 from sentinel.report import (
     build_report,
     compare_to_prior,
     diff_sandbox_results,
-    load_prior_reports,
+    CATEGORY_METADATA,
+    compute_risk,
+    load_compare_baseline,
     match_prior_reports,
     render_html_multi,
     render_json_multi,
     render_markdown_multi,
+    sandbox_result_findings,
 )
 from sentinel.sarif import render_sarif
 from sentinel.sandbox import (
@@ -60,13 +63,22 @@ from sentinel.sandbox import (
     run_skill_in_sandbox,
     select_invocation_candidates,
 )
-from sentinel.semantic_review import SemanticReviewError, review_skill_instructions
+from sentinel.mcp import scan_for_mcp_configs
+from sentinel.semantic_review import (
+    PROVIDER_CHOICES,
+    SemanticReviewError,
+    SemanticReviewUnavailableError,
+    resolve_provider,
+    review_skill_instructions,
+)
 from sentinel.skillmd import (
     SkillMdNotFoundError,
     SkillMdParseError,
     SkillMetadata,
     discover_bundled_files,
     discover_skill_directories,
+    is_rule_directory,
+    parse_rule_directory,
     parse_skill_md,
     skill_metadata_from_unparsed_frontmatter,
 )
@@ -104,8 +116,8 @@ _EXIT_CODES = [
     (2, "Could not resolve the skill source (bad path/URL), or a SKILL.md frontmatter failed to parse"),
     (3, "Docker unavailable"),
     (4, "Sandbox error"),
-    (5, "--semantic-review requested without ANTHROPIC_API_KEY set"),
-    (6, "--compare-to points at a file that couldn't be read/parsed"),
+    (5, "--semantic-review requested without XAI_API_KEY or ANTHROPIC_API_KEY set"),
+    (6, "--compare-to points at a baseline that couldn't be read/parsed"),
 ]
 
 _EXIT_CODES_NOTE = (
@@ -259,7 +271,8 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         "--fail-threshold",
         choices=FAIL_THRESHOLD_CHOICES,
         default=None,
-        help="Exit non-zero if risk is at or above this severity (for CI gating)",
+        help="Exit non-zero if risk is at or above this severity (for CI gating). "
+        "With --compare-to, gates on new or escalated findings instead of the whole report",
     )
 
     output = scan.add_argument_group("Output")
@@ -286,8 +299,22 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     advanced.add_argument(
         "--semantic-review",
         action="store_true",
-        help="Send skill instructions to Claude for adversarial review (one API call per "
-        "skill, needs ANTHROPIC_API_KEY, opt-in)",
+        help="Send a 3-part review bundle (prose, scripts/hooks/MCP, findings) to Grok or "
+        "Claude for adversarial review (one API call per skill, opt-in)",
+    )
+    advanced.add_argument(
+        "--provider",
+        choices=PROVIDER_CHOICES,
+        default=None,
+        help="Semantic-review provider: grok or anthropic. Default is Grok when XAI_API_KEY "
+        "is set, otherwise Anthropic when ANTHROPIC_API_KEY is set",
+    )
+    advanced.add_argument(
+        "--semantic-model",
+        metavar="MODEL",
+        default=None,
+        help="Override the semantic-review model (or set SKILLTRACE_GROK_MODEL / "
+        "SENTINEL_SEMANTIC_MODEL)",
     )
     advanced.add_argument(
         "--differential",
@@ -297,9 +324,9 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
     )
     advanced.add_argument(
         "--compare-to",
-        metavar="FILE",
-        help="Diff findings against a prior JSON report (see --json/-o) and highlight what's "
-        "new since then - for periodic re-scanning of a previously-cleared skill (opt-in)",
+        metavar="BASELINE",
+        help="Diff findings against a prior JSON report, a baseline directory, or a git ref, "
+        "and highlight new, escalated, and resolved findings (opt-in)",
     )
 
     return parser
@@ -313,13 +340,20 @@ def _run_scan(args: argparse.Namespace) -> int:
     # is a one-time configuration problem; printing the same "set ANTHROPIC_API_KEY"
     # warning once per skill in a multi-hundred-skill collection scan would be noise
     # a user could easily miss, then wrongly assume --semantic-review actually ran.
-    if args.semantic_review and not os.environ.get("ANTHROPIC_API_KEY"):
-        print_error(
-            stderr_console,
-            "--semantic-review requires ANTHROPIC_API_KEY to be set "
-            "(get a key at https://console.anthropic.com/)",
-        )
-        return 5
+    semantic_provider = None
+    if args.semantic_review:
+        try:
+            semantic_provider = resolve_provider(args.provider)
+            if semantic_provider == "grok" and not os.environ.get("XAI_API_KEY"):
+                raise SemanticReviewUnavailableError("grok")
+            if semantic_provider == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
+                raise SemanticReviewUnavailableError("anthropic")
+        except SemanticReviewUnavailableError as exc:
+            print_error(stderr_console, str(exc))
+            return 5
+        except SemanticReviewError as exc:
+            print_error(stderr_console, str(exc))
+            return 5
 
     with tempfile.TemporaryDirectory(prefix="skilltrace-") as tmpdir:
         try:
@@ -414,10 +448,13 @@ def _run_scan(args: argparse.Namespace) -> int:
                     try:
                         metadata = parse_skill_md(skill_dir)
                     except SkillMdNotFoundError as exc:
-                        print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
-                        if progress:
-                            progress.skip(idx - 1)
-                        continue
+                        if is_rule_directory(skill_dir):
+                            metadata = parse_rule_directory(skill_dir)
+                        else:
+                            print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
+                            if progress:
+                                progress.skip(idx - 1)
+                            continue
                     except SkillMdParseError as exc:
                         # Do not drop the skill: malformed YAML is an easy way to
                         # hide a payload from a collection scan that still exits 0.
@@ -496,19 +533,6 @@ def _run_scan(args: argparse.Namespace) -> int:
                 candidates = selection.candidates
 
                 semantic_review_ran = False
-                if args.semantic_review:
-                    try:
-                        heuristic_findings = heuristic_findings + review_skill_instructions(
-                            metadata.name,
-                            metadata.description,
-                            metadata.body,
-                            when_to_use=metadata.when_to_use,
-                            source=str(skill_dir),
-                        )
-                        semantic_review_ran = True
-                    except SemanticReviewError as exc:
-                        print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
-
                 sandbox_results = None
                 if not args.no_sandbox:
                     # run_skill_in_sandbox() below also calls ensure_docker_available()
@@ -577,6 +601,27 @@ def _run_scan(args: argparse.Namespace) -> int:
                             print_error(stderr_console, str(exc))
                             return 4
 
+                sandbox_findings = []
+                for result in sandbox_results or []:
+                    sandbox_findings.extend(sandbox_result_findings(result))
+
+                if args.semantic_review:
+                    try:
+                        heuristic_findings = heuristic_findings + review_skill_instructions(
+                            metadata.name,
+                            metadata.description,
+                            metadata.body,
+                            when_to_use=metadata.when_to_use,
+                            source=str(skill_dir),
+                            provider=semantic_provider,
+                            model=args.semantic_model,
+                            skill_dir=skill_dir,
+                            findings=heuristic_findings + sandbox_findings,
+                        )
+                        semantic_review_ran = True
+                    except SemanticReviewError as exc:
+                        print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
+
                 timeouts = sum(1 for result in (sandbox_results or []) if result.timed_out)
                 coverage = {
                     "skills_parsed": 1,
@@ -604,9 +649,56 @@ def _run_scan(args: argparse.Namespace) -> int:
                 elif total > 1 and not args.quiet:
                     stderr_console.print(f"    -> {report.risk_level.value.upper()} ({report.risk_score})")
 
+            # Collection repos can ship .cursor/hooks.json or mcp.json at the
+            # root, outside any SKILL.md directory. Scan those once and attach
+            # findings that the per-skill walks did not already cover.
+            if reports and source_dir not in skill_dirs:
+                covered = {str(Path(f.source).resolve()) for r in reports for f in r.findings if f.source}
+                extra = []
+                for finding in scan_for_hook_configs(source_dir) + scan_for_mcp_configs(source_dir):
+                    try:
+                        source_key = str(Path(finding.source).resolve())
+                    except OSError:
+                        source_key = finding.source
+                    if source_key not in covered:
+                        extra.append(finding)
+                if extra:
+                    for finding in extra:
+                        finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
+                            finding.category, (Confidence.MEDIUM, "")
+                        )
+                    reports[0].findings.extend(extra)
+                    reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+
         if not reports:
             print_error(stderr_console, f"No valid SKILL.md could be parsed under {source_dir}")
             return 2
+
+    comparisons = []
+    if args.compare_to:
+        try:
+            with tempfile.TemporaryDirectory(prefix="skilltrace-compare-") as compare_tmp:
+                scan_path = Path(args.path_or_url)
+                git_cwd = scan_path if scan_path.is_dir() else Path.cwd()
+                prior_reports = load_compare_baseline(
+                    args.compare_to, Path(compare_tmp), git_cwd=git_cwd
+                )
+        except SentinelError as exc:
+            print_error(stderr_console, str(exc))
+            return 6
+        matches = match_prior_reports(reports, prior_reports)
+        for i, report in enumerate(reports):
+            prior = matches.get(i)
+            if prior is None:
+                label = report.skill_name or report.skill_path
+                stderr_console.print(
+                    f"{label}: no prior scan found in {args.compare_to} - nothing to compare.", style="dim"
+                )
+                continue
+            comparison = compare_to_prior(report, prior)
+            report.comparison = comparison.to_dict()
+            comparisons.append(comparison)
+            print_comparison(stderr_console, report, comparison)
 
     if args.html:
         Path(args.html).write_text(render_html_multi(reports), encoding="utf-8")
@@ -673,23 +765,6 @@ def _run_scan(args: argparse.Namespace) -> int:
         animation_s=animation_time_s,
     )
 
-    if args.compare_to:
-        try:
-            prior_reports = load_prior_reports(Path(args.compare_to))
-        except SentinelError as exc:
-            print_error(stderr_console, str(exc))
-            return 6
-        matches = match_prior_reports(reports, prior_reports)
-        for i, report in enumerate(reports):
-            prior = matches.get(i)
-            if prior is None:
-                label = report.skill_name or report.skill_path
-                stderr_console.print(
-                    f"{label}: no prior scan found in {args.compare_to} - nothing to compare.", style="dim"
-                )
-                continue
-            print_comparison(stderr_console, report, compare_to_prior(report, prior))
-
     if had_parse_error:
         print_error(
             stderr_console,
@@ -700,7 +775,14 @@ def _run_scan(args: argparse.Namespace) -> int:
 
     if args.fail_threshold:
         threshold = Severity(args.fail_threshold)
-        if any(r.risk_level.rank >= threshold.rank for r in reports):
+        if args.compare_to:
+            if any(
+                finding.severity.rank >= threshold.rank
+                for comparison in comparisons
+                for finding in comparison.gating_findings()
+            ):
+                return 1
+        elif any(r.risk_level.rank >= threshold.rank for r in reports):
             return 1
     return 0
 

@@ -64,10 +64,12 @@ def test_bare_invocation_shows_welcome_and_exits_zero(capsys):
 
 def test_semantic_review_without_api_key_returns_5(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
     _write_skill(tmp_path)
     exit_code = main(["scan", str(tmp_path), "--no-sandbox", "--semantic-review"])
     assert exit_code == 5
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "XAI_API_KEY" in err or "ANTHROPIC_API_KEY" in err
 
 
 def test_unresolvable_source_returns_2(tmp_path, capsys):
