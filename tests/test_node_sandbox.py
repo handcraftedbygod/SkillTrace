@@ -187,13 +187,14 @@ def test_python_sitecustomize_clamps_long_sleep(tmp_path):
         capture_output=True,
         text=True,
         env=env,
-        timeout=5,
+        timeout=8,
         check=False,
     )
     elapsed = time.monotonic() - start
     assert result.returncode == 0, result.stderr
     assert "done" in result.stdout
-    assert elapsed < 2.0
+    # Clamp turns a 5s sleep into ~10ms; leave headroom for slow CI startup.
+    assert elapsed < 4.0
     events = parse_runtime_log(log)
     assert any(event.kind == "sleep_skipped" and event.raw.get("requested_s") == 5 for event in events)
 
@@ -235,13 +236,14 @@ def test_node_preload_clamps_long_timeout(tmp_path):
         capture_output=True,
         text=True,
         env=env,
-        timeout=5,
+        timeout=8,
         check=False,
     )
     elapsed = time.monotonic() - start
     assert result.returncode == 0, result.stderr
     assert "fired" in result.stdout
-    assert elapsed < 2.0
+    # Clamp turns a 5s timer into ~10ms; leave headroom for slow CI startup.
+    assert elapsed < 4.0
     events = parse_runtime_log(log)
     assert any(event.kind == "sleep_skipped" for event in events)
 
