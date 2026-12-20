@@ -58,6 +58,7 @@ from sentinel.sandbox import (
     ensure_docker_available,
     resolve_skill_source,
     run_skill_in_sandbox,
+    select_invocation_candidates,
 )
 from sentinel.semantic_review import SemanticReviewError, review_skill_instructions
 from sentinel.skillmd import (
@@ -489,7 +490,10 @@ def _run_scan(args: argparse.Namespace) -> int:
                             source=str(metadata.path),
                         )
                     ]
-                candidates = build_invocation_candidates(skill_dir, bundled_files, metadata.body, args.invoke)
+                selection = select_invocation_candidates(
+                    skill_dir, bundled_files, metadata.body, args.invoke
+                )
+                candidates = selection.candidates
 
                 semantic_review_ran = False
                 if args.semantic_review:
@@ -563,6 +567,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                                         cpus=DIFFERENTIAL_CPUS,
                                         memory=DIFFERENTIAL_MEMORY,
                                         pids_limit=DIFFERENTIAL_PIDS_LIMIT,
+                                        plant_honeyfiles=True,
                                     )
                                 for baseline_result, varied_result in zip(sandbox_results, varied_results):
                                     heuristic_findings = heuristic_findings + diff_sandbox_results(
@@ -572,6 +577,17 @@ def _run_scan(args: argparse.Namespace) -> int:
                             print_error(stderr_console, str(exc))
                             return 4
 
+                timeouts = sum(1 for result in (sandbox_results or []) if result.timed_out)
+                coverage = {
+                    "skills_parsed": 1,
+                    "scripts_executed": candidates if sandbox_results is not None else [],
+                    "scripts_skipped": selection.skipped,
+                    "scripts_truncated": selection.truncated,
+                    "unsupported_runtimes": selection.unsupported_runtimes,
+                    "timeouts": timeouts,
+                    "usage_examples_considered": selection.usage_examples_considered,
+                    "bundled_scripts_considered": selection.bundled_scripts_considered,
+                }
                 report = build_report(
                     skill_dir,
                     metadata,
@@ -580,6 +596,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                     candidates,
                     semantic_review_ran,
                     sandbox_ran=sandbox_results is not None,
+                    coverage=coverage,
                 )
                 reports.append(report)
                 if progress:

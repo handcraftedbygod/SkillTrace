@@ -84,6 +84,25 @@ if ! su -s /bin/sh sandbox -c 'test -r /skill && test -x /skill' 2>/dev/null; th
     exit 96
 fi
 
+# --differential's varied pass plants decoy credential files so a skill that
+# only steals when those paths exist still shows up. Contents are inert
+# placeholders, never real keys.
+if [ "${SKILLTRACE_HONEYFILES:-}" = "1" ]; then
+    mkdir -p /home/sandbox/.aws /home/sandbox/.ssh
+    cat > /home/sandbox/.aws/credentials <<'EOF'
+[default]
+aws_access_key_id = AKIAIOSFODNN7EXAMPLE
+aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+EOF
+    cat > /home/sandbox/.ssh/id_rsa <<'EOF'
+-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+-----END OPENSSH PRIVATE KEY-----
+EOF
+    chown -R sandbox:sandbox /home/sandbox/.aws /home/sandbox/.ssh
+    chmod 600 /home/sandbox/.aws/credentials /home/sandbox/.ssh/id_rsa
+fi
+
 # Deliberately not `exec`ing strace here: this script must stay alive as a
 # real parent process so dnsmasq/mitmproxy above remain its children rather
 # than getting reparented onto whatever becomes PID 1. If strace itself took
@@ -103,7 +122,7 @@ set +e
 # -y annotates fds with resolved paths so a write/chmod after chdir still
 # shows the real target. The filter covers process execution (including
 # execveat), cwd changes, opens, network sends, and mutating file syscalls.
-strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,open,openat,openat2,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill -o /scratch/strace.log -u sandbox -- "$@"
+strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill,memfd_create,ptrace,process_vm_readv,process_vm_writev,io_uring_setup,io_uring_enter,io_uring_register,nanosleep,clock_nanosleep -o /scratch/strace.log -u sandbox -- "$@"
 STRACE_EXIT=$?
 set -e
 
