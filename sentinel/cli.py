@@ -64,6 +64,7 @@ from sentinel.sandbox import (
     select_invocation_candidates,
 )
 from sentinel.mcp import scan_for_mcp_configs
+from sentinel.policy import ScanPolicy, apply_policy, load_policy
 from sentinel.semantic_review import (
     PROVIDER_CHOICES,
     SemanticReviewError,
@@ -118,6 +119,7 @@ _EXIT_CODES = [
     (4, "Sandbox error"),
     (5, "--semantic-review requested without XAI_API_KEY or ANTHROPIC_API_KEY set"),
     (6, "--compare-to points at a baseline that couldn't be read/parsed"),
+    (7, "--policy points at a file that couldn't be read/parsed"),
 ]
 
 _EXIT_CODES_NOTE = (
@@ -328,6 +330,12 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         help="Diff findings against a prior JSON report, a baseline directory, or a git ref, "
         "and highlight new, escalated, and resolved findings (opt-in)",
     )
+    advanced.add_argument(
+        "--policy",
+        metavar="FILE",
+        help="YAML or JSON policy file for severity overrides, fingerprint suppressions, "
+        "and allowlisted domains. Loaded only when this flag is passed, never from the skill directory",
+    )
 
     return parser
 
@@ -340,6 +348,14 @@ def _run_scan(args: argparse.Namespace) -> int:
     # is a one-time configuration problem; printing the same "set ANTHROPIC_API_KEY"
     # warning once per skill in a multi-hundred-skill collection scan would be noise
     # a user could easily miss, then wrongly assume --semantic-review actually ran.
+    policy: ScanPolicy | None = None
+    if getattr(args, "policy", None):
+        try:
+            policy = load_policy(Path(args.policy))
+        except SentinelError as exc:
+            print_error(stderr_console, str(exc))
+            return 7
+
     semantic_provider = None
     if args.semantic_review:
         try:
@@ -533,6 +549,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 candidates = selection.candidates
 
                 semantic_review_ran = False
+                semantic_coverage: dict = {}
                 sandbox_results = None
                 if not args.no_sandbox:
                     # run_skill_in_sandbox() below also calls ensure_docker_available()
@@ -617,10 +634,23 @@ def _run_scan(args: argparse.Namespace) -> int:
                             model=args.semantic_model,
                             skill_dir=skill_dir,
                             findings=heuristic_findings + sandbox_findings,
+                            coverage_out=semantic_coverage,
                         )
+                        # Semantic review only appends. A clean verdict never
+                        # drops or downgrades static or sandbox findings.
                         semantic_review_ran = True
                     except SemanticReviewError as exc:
                         print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
+                        heuristic_findings = heuristic_findings + [
+                            Finding(
+                                category="analyzer_error",
+                                severity=Severity.HIGH,
+                                summary="Semantic review was requested but did not finish; "
+                                "treat this skill's instruction review as incomplete",
+                                detail=str(exc),
+                                source=str(skill_dir),
+                            )
+                        ]
 
                 timeouts = sum(1 for result in (sandbox_results or []) if result.timed_out)
                 coverage = {
@@ -632,6 +662,24 @@ def _run_scan(args: argparse.Namespace) -> int:
                     "timeouts": timeouts,
                     "usage_examples_considered": selection.usage_examples_considered,
                     "bundled_scripts_considered": selection.bundled_scripts_considered,
+                    "partial": bool(
+                        selection.truncated
+                        or semantic_coverage.get("semantic_evidence_truncated")
+                        or any(
+                            f.category in {"unreadable_file", "oversized_file", "analyzer_error"}
+                            for f in heuristic_findings
+                        )
+                    ),
+                    "semantic_evidence_truncated": bool(semantic_coverage.get("semantic_evidence_truncated")),
+                    "unreadable_files": [
+                        f.source for f in heuristic_findings if f.category == "unreadable_file"
+                    ],
+                    "oversized_files": [
+                        f.source for f in heuristic_findings if f.category == "oversized_file"
+                    ],
+                    "analyzer_errors": [
+                        f.summary for f in heuristic_findings if f.category == "analyzer_error"
+                    ],
                 }
                 report = build_report(
                     skill_dir,
@@ -643,6 +691,9 @@ def _run_scan(args: argparse.Namespace) -> int:
                     sandbox_ran=sandbox_results is not None,
                     coverage=coverage,
                 )
+                if policy is not None:
+                    report.findings = apply_policy(report.findings, policy)
+                    report.risk_score, report.risk_level = compute_risk(report.findings)
                 reports.append(report)
                 if progress:
                     progress.finish(idx - 1, report.risk_level, report.risk_score, len(report.findings))
@@ -668,6 +719,8 @@ def _run_scan(args: argparse.Namespace) -> int:
                             finding.category, (Confidence.MEDIUM, "")
                         )
                     reports[0].findings.extend(extra)
+                    if policy is not None:
+                        reports[0].findings = apply_policy(reports[0].findings, policy)
                     reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
 
         if not reports:
@@ -775,6 +828,13 @@ def _run_scan(args: argparse.Namespace) -> int:
 
     if args.fail_threshold:
         threshold = Severity(args.fail_threshold)
+        analyzer_failed = any(
+            f.category == "analyzer_error" or f.severity == Severity.CRITICAL
+            for r in reports
+            for f in r.findings
+        )
+        if analyzer_failed:
+            return 1
         if args.compare_to:
             if any(
                 finding.severity.rank >= threshold.rank

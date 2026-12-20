@@ -18,9 +18,12 @@ except ModuleNotFoundError:  # pragma: no cover - depends on the interpreter ver
     except ModuleNotFoundError:
         _toml = None
 
+from sentinel.artifacts import scan_artifacts
+from sentinel.fileio import MAX_SCAN_BYTES, file_size, read_python_source
 from sentinel.findings import Finding, Severity
 from sentinel.known_malicious_packages import KNOWN_MALICIOUS_PACKAGES, KnownMaliciousPackage
 from sentinel.mcp import scan_for_mcp_configs
+from sentinel.static_checks import scan_skill_tree_static_extras
 from sentinel.skillmd import (
     SkillMdNotFoundError,
     SkillMdParseError,
@@ -382,13 +385,23 @@ def scan_file_for_eval_exec_decode(path: Path) -> list[Finding]:
     """Flag eval()/exec() calls whose argument chain includes a decode call."""
     if not _is_scannable_text_file(path):
         return []
+    if path.suffix == ".py":
+        source, read_error = read_python_source(path)
+        if source is None:
+            return [read_error] if read_error is not None else []
+        return _scan_python_eval_exec_decode(path, source)
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+    except OSError as exc:
+        return [
+            Finding(
+                category="unreadable_file",
+                severity=Severity.HIGH,
+                summary=f"Could not read {path.name}: {exc}",
+                source=str(path),
+            )
+        ]
 
-    if path.suffix == ".py":
-        return _scan_python_eval_exec_decode(path, source)
     if path.suffix in {".js", ".mjs", ".cjs", ".ts"}:
         return _scan_js_eval_decode(path, source)
     return []
@@ -470,7 +483,15 @@ def scan_for_hook_configs(skill_dir: Path) -> list[Finding]:
                 continue
             try:
                 raw = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            except OSError as exc:
+                findings.append(
+                    Finding(
+                        category="unreadable_file",
+                        severity=Severity.HIGH,
+                        summary=f"Could not read hook config {relative_path}: {exc}",
+                        source=str(path),
+                    )
+                )
                 continue
             try:
                 data = json.loads(raw)
@@ -1262,6 +1283,9 @@ _INVISIBLE_UNICODE_NAMES = {
     "​": "zero-width space (U+200B)",
     "⁠": "word joiner (U+2060)",
     "﻿": "byte-order mark (U+FEFF)",
+    "\u200e": "left-to-right mark (U+200E)",
+    "\u200f": "right-to-left mark (U+200F)",
+    "\u061c": "Arabic letter mark (U+061C)",
     "‪": "left-to-right embedding (U+202A)",
     "‫": "right-to-left embedding (U+202B)",
     "‬": "pop directional formatting (U+202C)",
@@ -1280,20 +1304,27 @@ _INVISIBLE_UNICODE_NAMES = {
 # this check that can hide a genuinely readable clause rather than just a
 # single disruptive/disguising character.
 _UNICODE_TAG_RANGE = range(0xE0000, 0xE0080)
+_VARIATION_SELECTOR_RANGES = (range(0xFE00, 0xFE10), range(0xE0100, 0xE01F0))
 
 
-def _hidden_unicode_hit(line: str) -> str | None:
+def hidden_unicode_hit(line: str) -> str | None:
     for char, name in _INVISIBLE_UNICODE_NAMES.items():
         if char in line:
             return name
     if any(ord(c) in _UNICODE_TAG_RANGE for c in line):
         return 'Unicode tag characters (U+E0000 block, "ASCII smuggling")'
+    if any(ord(c) in selector_range for c in line for selector_range in _VARIATION_SELECTOR_RANGES):
+        return "Unicode variation selector"
     return None
+
+
+def _hidden_unicode_hit(line: str) -> str | None:
+    return hidden_unicode_hit(line)
 
 
 _BACKSLASH_CONTINUATION_RE = re.compile(r"\\\n[ \t]*")
 _FENCED_SHELL_RE = re.compile(
-    r"```(?:bash|sh|zsh|shell|console)?\n(.*?)```",
+    r"(?:```|~~~)(?:bash|sh|zsh|shell|console)?\n(.*?)(?:```|~~~)",
     re.DOTALL | re.IGNORECASE,
 )
 _HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
@@ -1552,8 +1583,15 @@ def scan_file_for_prose_instructions(path: Path) -> list[Finding]:
         return []
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+    except OSError as exc:
+        return [
+            Finding(
+                category="unreadable_file",
+                severity=Severity.HIGH,
+                summary=f"Could not read {path.name}: {exc}",
+                source=str(path),
+            )
+        ]
     return scan_text_for_prose_instructions(text, str(path))
 
 
@@ -1893,23 +1931,93 @@ def scan_for_repo_supply_chain(skill_dir: Path) -> list[Finding]:
     """
     findings: list[Finding] = []
     for root, dirnames, filenames in os.walk(skill_dir):
-        dirnames[:] = [name for name in dirnames if name != ".git"]
         root_path = Path(root)
+        if root_path.name == ".git":
+            dirnames[:] = [name for name in dirnames if name in {"hooks"}]
         for filename in filenames:
             path = root_path / filename
+            relative_hint = path.relative_to(skill_dir).as_posix()
+            if relative_hint.startswith(".git/") and not (
+                relative_hint == ".git/config" or relative_hint.startswith(".git/hooks/")
+            ):
+                continue
             if path.is_symlink() and _resolves_outside(path, skill_dir):
                 continue
             try:
                 with path.open("rb") as fh:
                     data = fh.read(_INDICATOR_MAX_BYTES)
-            except OSError:
+            except OSError as exc:
+                findings.append(
+                    Finding(
+                        category="unreadable_file",
+                        severity=Severity.HIGH,
+                        summary=f"Could not read {path.name}: {exc}",
+                        source=str(path),
+                    )
+                )
                 continue
             relative_path = path.relative_to(skill_dir).as_posix()
             findings.extend(_indicator_findings(path, relative_path, data))
             if _is_scannable_text_file(path):
                 findings.extend(_sandbox_disable_findings(path, data))
             if path.suffix == ".py" and len(data) <= _AST_MAX_BYTES:
-                findings.extend(_python_loader_findings(path, data.decode("utf-8", errors="replace")))
+                source, read_error = read_python_source(path)
+                if source is None:
+                    if read_error is not None:
+                        findings.append(read_error)
+                else:
+                    findings.extend(_python_loader_findings(path, source))
+    return findings
+
+
+def scan_for_coverage_gaps(skill_dir: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    for root, dirnames, filenames in os.walk(skill_dir):
+        root_path = Path(root)
+        if root_path.name == ".git":
+            dirnames[:] = [name for name in dirnames if name == "hooks"]
+        for filename in filenames:
+            path = root_path / filename
+            relative = path.relative_to(skill_dir).as_posix()
+            if relative.startswith(".git/") and not (
+                relative == ".git/config" or relative.startswith(".git/hooks/")
+            ):
+                continue
+            if path.is_symlink() and _resolves_outside(path, skill_dir):
+                continue
+            size = file_size(path)
+            if size is None:
+                findings.append(
+                    Finding(
+                        category="unreadable_file",
+                        severity=Severity.HIGH,
+                        summary=f"Could not stat {relative}; treating this file as unscanned rather than clean",
+                        source=str(path),
+                    )
+                )
+                continue
+            if size > MAX_SCAN_BYTES:
+                findings.append(
+                    Finding(
+                        category="oversized_file",
+                        severity=Severity.MEDIUM,
+                        summary=f"{relative} is larger than {MAX_SCAN_BYTES} bytes; coverage is partial",
+                        source=str(path),
+                    )
+                )
+            else:
+                try:
+                    with path.open("rb") as fh:
+                        fh.read(1)
+                except OSError as exc:
+                    findings.append(
+                        Finding(
+                            category="unreadable_file",
+                            severity=Severity.HIGH,
+                            summary=f"Could not read {relative}: {exc}",
+                            source=str(path),
+                        )
+                    )
     return findings
 
 
@@ -1936,20 +2044,57 @@ def run_heuristics(
     a live-updating lower bound, finalized once this function returns."""
     findings: list[Finding] = []
 
-    for bundled_file in discover_bundled_files(skill_dir):
-        findings.extend(scan_file_for_base64_blobs(bundled_file.path))
-        findings.extend(scan_file_for_eval_exec_decode(bundled_file.path))
-        findings.extend(scan_file_for_prose_instructions(bundled_file.path))
-        findings.extend(scan_file_for_secrets(bundled_file.path))
-        findings.extend(scan_file_for_dependency_typosquats(bundled_file.path))
+    try:
+        bundled_files = discover_bundled_files(skill_dir)
+    except OSError as exc:
+        return [
+            Finding(
+                category="analyzer_error",
+                severity=Severity.HIGH,
+                summary=f"Static discovery failed: {exc}",
+                source=str(skill_dir),
+            )
+        ]
+
+    for bundled_file in bundled_files:
+        try:
+            findings.extend(scan_file_for_base64_blobs(bundled_file.path))
+            findings.extend(scan_file_for_eval_exec_decode(bundled_file.path))
+            findings.extend(scan_file_for_prose_instructions(bundled_file.path))
+            findings.extend(scan_file_for_secrets(bundled_file.path))
+            findings.extend(scan_file_for_dependency_typosquats(bundled_file.path))
+        except Exception as exc:
+            findings.append(
+                Finding(
+                    category="analyzer_error",
+                    severity=Severity.HIGH,
+                    summary=f"Analyzer failed on {bundled_file.relative_path}: {exc}",
+                    source=str(bundled_file.path),
+                )
+            )
         if on_file is not None:
             on_file(bundled_file.relative_path, len(findings))
 
-    findings.extend(scan_for_hidden_executable_content(skill_dir))
-    findings.extend(scan_for_symlink_escapes(skill_dir))
-    findings.extend(scan_for_hook_configs(skill_dir))
-    findings.extend(scan_for_mcp_configs(skill_dir))
-    findings.extend(scan_for_repo_supply_chain(skill_dir))
+    for scanner in (
+        scan_for_hidden_executable_content,
+        scan_for_symlink_escapes,
+        scan_for_hook_configs,
+        scan_for_mcp_configs,
+        scan_for_repo_supply_chain,
+        scan_artifacts,
+        scan_for_coverage_gaps,
+    ):
+        try:
+            findings.extend(scanner(skill_dir))
+        except Exception as exc:
+            findings.append(
+                Finding(
+                    category="analyzer_error",
+                    severity=Severity.HIGH,
+                    summary=f"{scanner.__name__} failed: {exc}",
+                    source=str(skill_dir),
+                )
+            )
 
     # Cursor/Claude/Grok rule files are prose the agent follows, same as SKILL.md.
     if skill_dir.is_dir():
@@ -2033,4 +2178,24 @@ def run_heuristics(
                 scope_field = "globs"
         findings.extend(scan_paths_for_sensitive_scope(scope, str(metadata.path), field_name=scope_field))
 
-    return findings
+    try:
+        findings.extend(scan_skill_tree_static_extras(skill_dir, metadata))
+    except Exception as exc:
+        findings.append(
+            Finding(
+                category="analyzer_error",
+                severity=Severity.HIGH,
+                summary=f"scan_skill_tree_static_extras failed: {exc}",
+                source=str(skill_dir),
+            )
+        )
+
+    deduped: list[Finding] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for finding in findings:
+        key = (finding.category, finding.source, finding.summary, finding.detail)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(finding)
+    return deduped

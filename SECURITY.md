@@ -23,3 +23,7 @@ If you cannot use that for some reason, open a regular issue asking for a privat
 ## Response
 
 This is an early-stage project, so response times will vary, but security reports get priority over everything else in the backlog.
+
+## Acknowledgments
+
+Thanks to Shenao Wang ([@ShenaoW](https://github.com/ShenaoW), Security PRIDE Research Group [@security-pride](https://github.com/security-pride)) for reporting the scanner bypass issues fixed in [#17](https://github.com/handcraftedbygod/SkillTrace/pull/17).

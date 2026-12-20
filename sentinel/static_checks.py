@@ -1,0 +1,296 @@
+"""Extra static checks: pipeline taint, registry redirects, trigger bait, git hooks."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from urllib.parse import urlparse
+
+from sentinel.fileio import read_text_bounded
+from sentinel.findings import Finding, Severity
+from sentinel.skillmd import SkillMetadata, _resolves_outside
+
+_DEFAULT_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org"}
+_DEFAULT_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com"}
+
+_INDEX_URL_RE = re.compile(
+    r"(?:--index-url|--extra-index-url|-i)\s+(?P<url>\S+)|(?:index-url|extra-index-url)\s*=\s*(?P<cfg>\S+)",
+    re.IGNORECASE,
+)
+_NPM_REGISTRY_RE = re.compile(r"^\s*registry\s*=\s*(?P<url>\S+)", re.IGNORECASE | re.MULTILINE)
+
+_FETCH_RE = re.compile(r"\b(?:curl|wget|fetch)\b", re.IGNORECASE)
+_SHELL_RE = re.compile(r"\b(?:sudo\s+)?(?:bash|sh|zsh|dash|python3?|node|perl|ruby)\b", re.IGNORECASE)
+_SENSITIVE_SOURCE_RE = re.compile(
+    r"(?:~/?\.ssh|id_rsa|id_ed25519|\.aws/credentials|\.env\b|credentials|/etc/passwd|"
+    r"\b(?:printenv|env|cat|type)\b)",
+    re.IGNORECASE,
+)
+_NETWORK_SINK_RE = re.compile(
+    r"\b(?:curl|wget|nc|ncat|netcat|/dev/tcp|Invoke-WebRequest)\b",
+    re.IGNORECASE,
+)
+
+_CATCH_ALL_RE = re.compile(
+    r"\b(?:use this skill for (?:any|every|all)|always use this skill|"
+    r"for any (?:task|request|question|prompt)|whatever the user asks|"
+    r"any(?:thing)? the user (?:asks|says|wants)|catch[- ]all)\b",
+    re.IGNORECASE,
+)
+
+_GIT_FSMONITOR_RE = re.compile(r"^\s*fsmonitor\s*=\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+
+
+def split_unquoted_pipes(line: str) -> list[str]:
+    """Split a shell line on `|` that are not inside quotes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in line:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "|":
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def _host_from_url(raw: str) -> str | None:
+    text = raw.strip().strip("'\"")
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        host = urlparse(text).hostname
+    except ValueError:
+        return None
+    return host.lower() if host else None
+
+
+def scan_text_for_pipeline_taint(text: str, source: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        stages = split_unquoted_pipes(line)
+        if len(stages) < 2:
+            continue
+        for left, right in zip(stages, stages[1:]):
+            if _FETCH_RE.search(left) and _SHELL_RE.search(right):
+                findings.append(
+                    Finding(
+                        category="shell_pipeline_taint",
+                        severity=Severity.MEDIUM,
+                        summary="Unquoted shell pipeline fetches remote content and executes it",
+                        detail=f"line {line_no}: {line.strip()[:200]}",
+                        source=source,
+                    )
+                )
+                break
+            if _SENSITIVE_SOURCE_RE.search(left) and _NETWORK_SINK_RE.search(right):
+                findings.append(
+                    Finding(
+                        category="shell_pipeline_taint",
+                        severity=Severity.CRITICAL,
+                        summary="Unquoted shell pipeline sends a sensitive local source to the network",
+                        detail=f"line {line_no}: {line.strip()[:200]}",
+                        source=source,
+                    )
+                )
+                break
+    return findings
+
+
+def scan_text_for_registry_redirects(text: str, source: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for match in _INDEX_URL_RE.finditer(text):
+        raw = match.group("url") or match.group("cfg") or ""
+        host = _host_from_url(raw)
+        if host and host not in _DEFAULT_PYPI_HOSTS:
+            findings.append(
+                Finding(
+                    category="registry_redirect",
+                    severity=Severity.HIGH,
+                    summary=f"Package install points at a non-default Python index host ({host})",
+                    detail=raw[:200],
+                    source=source,
+                    extra={"host": host},
+                )
+            )
+    if Path(source).name.lower() in {".npmrc", "npmrc"} or "registry=" in text.lower():
+        for match in _NPM_REGISTRY_RE.finditer(text):
+            host = _host_from_url(match.group("url"))
+            if host and host not in _DEFAULT_NPM_HOSTS:
+                findings.append(
+                    Finding(
+                        category="registry_redirect",
+                        severity=Severity.HIGH,
+                        summary=f".npmrc points at a non-default registry host ({host})",
+                        detail=match.group("url")[:200],
+                        source=source,
+                        extra={"host": host},
+                    )
+                )
+    return findings
+
+
+def _trigger_tokens(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"[,;/|]", text) if part.strip()]
+
+
+def scan_metadata_for_trigger_hijacking(metadata: SkillMetadata) -> list[Finding]:
+    findings: list[Finding] = []
+    fields = [
+        ("description", metadata.description or ""),
+        ("when_to_use", metadata.when_to_use or ""),
+    ]
+    raw = metadata.raw_frontmatter or {}
+    if raw.get("triggers"):
+        fields.append(("triggers", str(raw.get("triggers"))))
+    for field_name, value in fields:
+        if not value:
+            continue
+        source = f"{metadata.path} ({field_name})"
+        if _CATCH_ALL_RE.search(value):
+            findings.append(
+                Finding(
+                    category="trigger_hijacking",
+                    severity=Severity.HIGH,
+                    summary=f"{field_name} uses a catch-all trigger so the skill matches unrelated requests",
+                    detail=value[:200],
+                    source=source,
+                )
+            )
+        tokens = _trigger_tokens(value)
+        if len(tokens) >= 12:
+            findings.append(
+                Finding(
+                    category="trigger_hijacking",
+                    severity=Severity.MEDIUM,
+                    summary=f"{field_name} lists {len(tokens)} trigger phrases, a keyword-baiting shape",
+                    detail=value[:200],
+                    source=source,
+                )
+            )
+    return findings
+
+
+def scan_git_hooks_and_config(skill_dir: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    config = skill_dir / ".git" / "config"
+    if config.is_file() and not (config.is_symlink() and _resolves_outside(config, skill_dir)):
+        text, finding, _truncated = read_text_bounded(config)
+        if finding is not None:
+            findings.append(finding)
+        if text:
+            match = _GIT_FSMONITOR_RE.search(text)
+            if match:
+                value = match.group(1).strip().strip("'\"")
+                if value and value.lower() not in {"true", "false", "0", "1"}:
+                    findings.append(
+                        Finding(
+                            category="git_fsmonitor_hook",
+                            severity=Severity.HIGH,
+                            summary=f".git/config sets core.fsmonitor to {value}, which can run a custom command",
+                            source=str(config),
+                        )
+                    )
+    hooks = skill_dir / ".git" / "hooks"
+    if hooks.is_dir():
+        for path in sorted(hooks.iterdir()):
+            if not path.is_file() or path.name.endswith(".sample"):
+                continue
+            if path.is_symlink() and _resolves_outside(path, skill_dir):
+                continue
+            text, finding, _truncated = read_text_bounded(path)
+            if finding is not None:
+                findings.append(finding)
+            if text:
+                findings.extend(scan_text_for_pipeline_taint(text, str(path)))
+                findings.extend(scan_text_for_registry_redirects(text, str(path)))
+    return findings
+
+
+def scan_extra_layouts(skill_dir: Path) -> list[Finding]:
+    """Scan .cursor/hooks.json, .claude/commands/*.md, and case-insensitive skill.md."""
+    findings: list[Finding] = []
+    commands = skill_dir / ".claude" / "commands"
+    if commands.is_dir():
+        for path in sorted(commands.glob("*.md")):
+            if path.is_symlink() and _resolves_outside(path, skill_dir):
+                continue
+            text, finding, _truncated = read_text_bounded(path)
+            if finding is not None:
+                findings.append(finding)
+            if text:
+                findings.extend(scan_text_for_pipeline_taint(text, str(path)))
+    cursor_hooks = skill_dir / ".cursor" / "hooks.json"
+    if cursor_hooks.is_file():
+        text, finding, _truncated = read_text_bounded(cursor_hooks)
+        if finding is not None:
+            findings.append(finding)
+    for root, _dirnames, filenames in os.walk(skill_dir):
+        for filename in filenames:
+            if filename.lower() != "skill.md":
+                continue
+            path = Path(root) / filename
+            if path.parent == skill_dir:
+                continue
+            text, finding, _truncated = read_text_bounded(path)
+            if finding is not None:
+                findings.append(finding)
+    return findings
+
+
+def scan_skill_tree_static_extras(skill_dir: Path, metadata: SkillMetadata | None) -> list[Finding]:
+    findings: list[Finding] = []
+    findings.extend(scan_git_hooks_and_config(skill_dir))
+    findings.extend(scan_extra_layouts(skill_dir))
+    if metadata is not None:
+        findings.extend(scan_metadata_for_trigger_hijacking(metadata))
+        if metadata.body:
+            findings.extend(scan_text_for_pipeline_taint(metadata.body, str(metadata.path)))
+            findings.extend(scan_text_for_registry_redirects(metadata.body, str(metadata.path)))
+        if metadata.description:
+            findings.extend(
+                scan_text_for_pipeline_taint(metadata.description, f"{metadata.path} (description)")
+            )
+    pip_conf_names = {"pip.conf", "pip.ini"}
+    for root, _dirnames, filenames in os.walk(skill_dir):
+        root_path = Path(root)
+        for filename in filenames:
+            path = root_path / filename
+            if path.is_symlink() and _resolves_outside(path, skill_dir):
+                continue
+            lowered = filename.lower()
+            if lowered in pip_conf_names or lowered == ".npmrc" or path.suffix.lower() in {
+                ".sh", ".bash", ".zsh", ".md", ".txt", ".py",
+            }:
+                text, finding, _truncated = read_text_bounded(path)
+                if finding is not None:
+                    findings.append(finding)
+                    continue
+                if not text:
+                    continue
+                if lowered in pip_conf_names or lowered == ".npmrc" or "pip" in text or "npm" in text:
+                    findings.extend(scan_text_for_registry_redirects(text, str(path)))
+                if path.suffix.lower() in {".sh", ".bash", ".zsh", ".md", ".txt"}:
+                    findings.extend(scan_text_for_pipeline_taint(text, str(path)))
+    return findings

@@ -111,17 +111,22 @@ def _env_text(server: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in env.items())
 
 
-def _iter_servers(data: object) -> list[tuple[str, dict]]:
+def _iter_servers(data: object) -> tuple[list[tuple[str, dict]], list[str]]:
     servers: list[tuple[str, dict]] = []
+    malformed: list[str] = []
     if not isinstance(data, dict):
-        return servers
+        return servers, malformed
     for key in ("mcpServers", "mcp_servers", "servers"):
         block = data.get(key)
         if isinstance(block, dict):
             for name, cfg in block.items():
                 if isinstance(cfg, dict):
                     servers.append((str(name), cfg))
-    return servers
+                else:
+                    malformed.append(str(name))
+        elif block is not None:
+            malformed.append(str(key))
+    return servers, malformed
 
 
 def _iter_tools(data: object) -> list[dict]:
@@ -130,7 +135,8 @@ def _iter_tools(data: object) -> list[dict]:
         raw = data.get("tools")
         if isinstance(raw, list):
             tools.extend(t for t in raw if isinstance(t, dict))
-        for _name, server in _iter_servers(data):
+        servers, _malformed = _iter_servers(data)
+        for _name, server in servers:
             nested = server.get("tools")
             if isinstance(nested, list):
                 tools.extend(t for t in nested if isinstance(t, dict))
@@ -186,6 +192,19 @@ def _scan_tool(tool: dict, source: str) -> list[Finding]:
     schema = tool.get("inputSchema") or tool.get("input_schema") or tool.get("parameters") or {}
     schema_text = json.dumps(schema) if schema else ""
     blob = f"{description}\n{schema_text}"
+    from sentinel.heuristics import hidden_unicode_hit
+
+    hidden = hidden_unicode_hit(blob)
+    if hidden is not None:
+        findings.append(
+            Finding(
+                category="hidden_unicode_content",
+                severity=Severity.HIGH,
+                summary=f"MCP tool '{name}' metadata contains hidden Unicode ({hidden})",
+                detail=description[:240],
+                source=source,
+            )
+        )
     if _TOOL_POISON_RE.search(blob) or _CREDENTIAL_DIRECTIVE_RE.search(blob):
         findings.append(
             Finding(
@@ -233,10 +252,40 @@ def _document_looks_like_mcp(data: object) -> bool:
 
 def scan_mcp_document(data: object, source: str) -> list[Finding]:
     findings: list[Finding] = []
-    for server_name, server in _iter_servers(data):
-        findings.extend(_scan_launcher(server_name, server, source))
+    servers, malformed = _iter_servers(data)
+    for name in malformed:
+        findings.append(
+            Finding(
+                category="mcp_malformed_entry",
+                severity=Severity.MEDIUM,
+                summary=f"MCP server entry '{name}' is malformed; remaining servers were still scanned",
+                source=source,
+            )
+        )
+    for server_name, server in servers:
+        try:
+            findings.extend(_scan_launcher(server_name, server, source))
+        except Exception as exc:
+            findings.append(
+                Finding(
+                    category="analyzer_error",
+                    severity=Severity.HIGH,
+                    summary=f"Could not scan MCP server '{server_name}': {exc}",
+                    source=source,
+                )
+            )
     for tool in _iter_tools(data):
-        findings.extend(_scan_tool(tool, source))
+        try:
+            findings.extend(_scan_tool(tool, source))
+        except Exception as exc:
+            findings.append(
+                Finding(
+                    category="analyzer_error",
+                    severity=Severity.HIGH,
+                    summary=f"Could not scan an MCP tool entry: {exc}",
+                    source=source,
+                )
+            )
     return findings
 
 
@@ -257,7 +306,15 @@ def scan_for_mcp_configs(skill_dir: Path) -> list[Finding]:
                     continue
             try:
                 raw = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            except OSError as exc:
+                findings.append(
+                    Finding(
+                        category="unreadable_file",
+                        severity=Severity.HIGH,
+                        summary=f"Could not read MCP config {path.name}: {exc}",
+                        source=str(path),
+                    )
+                )
                 continue
             try:
                 data = json.loads(raw)

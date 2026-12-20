@@ -78,6 +78,19 @@ STATIC_FINDING_CATEGORIES = (
     "mcp_suspicious_launcher",
     "mcp_tool_poisoning",
     "mcp_tool_shadowing",
+    "bytecode_no_source",
+    "bytecode_source_mismatch",
+    "magic_byte_mismatch",
+    "nested_archive_payload",
+    "ooxml_external_relationship",
+    "shell_pipeline_taint",
+    "registry_redirect",
+    "trigger_hijacking",
+    "git_fsmonitor_hook",
+    "unreadable_file",
+    "oversized_file",
+    "analyzer_error",
+    "mcp_malformed_entry",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -134,6 +147,19 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "mcp_suspicious_launcher": (Confidence.HIGH, "T1059"),
     "mcp_tool_poisoning": (Confidence.HIGH, ""),
     "mcp_tool_shadowing": (Confidence.MEDIUM, "T1036"),
+    "bytecode_no_source": (Confidence.HIGH, "T1027"),
+    "bytecode_source_mismatch": (Confidence.HIGH, "T1027"),
+    "magic_byte_mismatch": (Confidence.HIGH, "T1036"),
+    "nested_archive_payload": (Confidence.HIGH, "T1027"),
+    "ooxml_external_relationship": (Confidence.HIGH, "T1222"),
+    "shell_pipeline_taint": (Confidence.HIGH, "T1059"),
+    "registry_redirect": (Confidence.HIGH, "T1195.001"),
+    "trigger_hijacking": (Confidence.MEDIUM, ""),
+    "git_fsmonitor_hook": (Confidence.HIGH, "T1546"),
+    "unreadable_file": (Confidence.HIGH, ""),
+    "oversized_file": (Confidence.HIGH, ""),
+    "analyzer_error": (Confidence.HIGH, ""),
+    "mcp_malformed_entry": (Confidence.HIGH, ""),
 }
 
 # Plain-language names for what each category means, used to tell a reader
@@ -185,6 +211,19 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "mcp_suspicious_launcher": "an MCP launcher that downloads, decodes, or leaks secrets",
     "mcp_tool_poisoning": "an MCP tool description with hidden or coercive instructions",
     "mcp_tool_shadowing": "an MCP tool that shadows or rug-pulls a well-known tool",
+    "bytecode_no_source": "orphaned Python bytecode with no matching source",
+    "bytecode_source_mismatch": "Python bytecode that does not match its source",
+    "magic_byte_mismatch": "a binary disguised with the wrong file extension",
+    "nested_archive_payload": "an archive that embeds scripts or binaries",
+    "ooxml_external_relationship": "an Office file with an external relationship target",
+    "shell_pipeline_taint": "an unquoted shell pipeline that fetches or leaks data",
+    "registry_redirect": "a package install redirected to a non-default registry",
+    "trigger_hijacking": "a catch-all or keyword-baiting skill trigger",
+    "git_fsmonitor_hook": "a git fsmonitor command that can run automatically",
+    "unreadable_file": "a file the scanner could not read",
+    "oversized_file": "a file too large to scan fully",
+    "analyzer_error": "a scanner check that failed instead of finishing",
+    "mcp_malformed_entry": "a malformed MCP server entry",
 }
 
 # Below this many near-identical findings (same directory for file opens, same
@@ -1228,6 +1267,10 @@ def _coverage_markdown(coverage: dict) -> list[str]:
     lines.append(f"- Scripts truncated: {len(truncated)}")
     lines.append(f"- Unsupported runtimes: {len(unsupported)}")
     lines.append(f"- Timeouts: {coverage.get('timeouts', 0)}")
+    if coverage.get("partial"):
+        lines.append("- Coverage: partial")
+    if coverage.get("semantic_evidence_truncated"):
+        lines.append("- Semantic review evidence was truncated")
     if skipped:
         for item in skipped:
             path = item.get("path") or item.get("candidate") or item
@@ -1427,6 +1470,10 @@ def _coverage_html(coverage: dict) -> str:
         f"Unsupported runtimes: {len(coverage.get('unsupported_runtimes') or [])}",
         f"Timeouts: {html.escape(str(coverage.get('timeouts', 0)))}",
     ]
+    if coverage.get("partial"):
+        items.append("Coverage: partial")
+    if coverage.get("semantic_evidence_truncated"):
+        items.append("Semantic review evidence was truncated")
     body = "".join(f"<li>{item}</li>" for item in items)
     return f'<section><h3>Coverage</h3><ul class="invocations">{body}</ul></section>'
 
