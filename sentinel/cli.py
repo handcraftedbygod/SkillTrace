@@ -445,11 +445,62 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         help="Overwrite existing files",
     )
 
+    pre_commit = subparsers.add_parser(
+        "pre-commit",
+        help="Scan staged skill files for a pre-commit hook",
+        parents=[common],
+        formatter_class=RichHelpFormatter,
+    )
+    pre_commit.add_argument(
+        "filenames",
+        nargs="*",
+        help="Changed file paths from pre-commit. Each path is resolved to its enclosing skill directory",
+    )
+    pre_commit.add_argument(
+        "--fail-threshold",
+        "--fail-on",
+        dest="fail_threshold",
+        choices=FAIL_THRESHOLD_CHOICES,
+        default=None,
+        help="Exit non-zero if risk is at or above this severity. "
+        "Defaults to fail_on from .skilltrace.yml, otherwise high",
+    )
+    pre_commit_config = pre_commit.add_mutually_exclusive_group()
+    pre_commit_config.add_argument(
+        "--config",
+        metavar="FILE",
+        help="Path to a .skilltrace.yml policy file",
+    )
+    pre_commit_config.add_argument(
+        "--no-config",
+        action="store_true",
+        help="Disable auto-discovery of .skilltrace.yml / .skilltrace.yaml",
+    )
+
+    mcp = subparsers.add_parser(
+        "mcp",
+        help="Run a local MCP server over stdio for skill scans",
+        parents=[common],
+        formatter_class=RichHelpFormatter,
+    )
+    mcp.add_argument(
+        "--stdio",
+        action="store_true",
+        default=True,
+        help="Speak MCP JSON-RPC on stdin/stdout (the default and only transport)",
+    )
+
     return parser
 
 
 def _run_scan(args: argparse.Namespace) -> int:
     start_time = time.time()
+    emit_output = bool(getattr(args, "emit_output", True))
+    write_artifacts = bool(getattr(args, "write_artifacts", True))
+    reports_out = getattr(args, "reports_out", None)
+    if not emit_output:
+        args.quiet = True
+        args.no_color = True
     stderr_console = make_console(stderr=True, no_color=args.no_color)
 
     # Checked once, up front - not per skill_dir in the loop below. A missing key
@@ -504,7 +555,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             print_error(stderr_console, str(exc))
             return 2
 
-        if remote_source and not args.quiet:
+        if remote_source and not args.quiet and emit_output:
             header = source_header(remote_source)
             if header:
                 stderr_console.print(header, style="dim")
@@ -625,7 +676,8 @@ def _run_scan(args: argparse.Namespace) -> int:
                         if is_rule_directory(skill_dir):
                             metadata = parse_rule_directory(skill_dir)
                         else:
-                            print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
+                            if emit_output:
+                                print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
                             if progress:
                                 progress.skip(idx - 1)
                             continue
@@ -636,10 +688,11 @@ def _run_scan(args: argparse.Namespace) -> int:
                         # fail the scan after reports are written.
                         parse_error = str(exc)
                         had_parse_error = True
-                        print_warning(
-                            stderr_console,
-                            f"malformed frontmatter in {skill_dir}: {exc}; scanning raw body",
-                        )
+                        if emit_output:
+                            print_warning(
+                                stderr_console,
+                                f"malformed frontmatter in {skill_dir}: {exc}; scanning raw body",
+                            )
                         metadata = skill_metadata_from_unparsed_frontmatter(skill_dir)
 
                 skill_label = metadata.name or skill_dir.name
@@ -652,7 +705,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 # errors/warnings.
                 if progress:
                     progress.start(idx - 1, skill_label)
-                elif total > 1 and not args.quiet:
+                elif total > 1 and not args.quiet and emit_output:
                     stderr_console.print(f"[{idx}/{total}] scanning {skill_label}...")
 
                 def _on_file(filename: str, running_issues: int) -> None:
@@ -816,7 +869,8 @@ def _run_scan(args: argparse.Namespace) -> int:
                         # drops or downgrades static or sandbox findings.
                         semantic_review_ran = True
                     except SemanticReviewError as exc:
-                        print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
+                        if emit_output:
+                            print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
                         heuristic_findings = heuristic_findings + [
                             Finding(
                                 category="analyzer_error",
@@ -893,7 +947,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 reports.append(report)
                 if progress:
                     progress.finish(idx - 1, report.risk_level, report.risk_score, len(report.findings))
-                elif total > 1 and not args.quiet:
+                elif total > 1 and not args.quiet and emit_output:
                     stderr_console.print(f"    -> {report.risk_level.value.upper()} ({report.risk_score})")
 
             # Collection repos can ship .cursor/hooks.json or mcp.json at the
@@ -987,61 +1041,67 @@ def _run_scan(args: argparse.Namespace) -> int:
                 prior = matches.get(i)
                 if prior is None:
                     label = report.skill_name or report.skill_path
-                    stderr_console.print(
-                        f"{label}: no prior scan found in {args.compare_to} - nothing to compare.",
-                        style="dim",
-                    )
+                    if emit_output:
+                        stderr_console.print(
+                            f"{label}: no prior scan found in {args.compare_to} - nothing to compare.",
+                            style="dim",
+                        )
                     continue
                 comparison = compare_to_prior(report, prior)
                 report.comparison = comparison.to_dict()
                 comparisons.append(comparison)
-                print_comparison(stderr_console, report, comparison)
+                if emit_output:
+                    print_comparison(stderr_console, report, comparison)
     finally:
         tmp.cleanup()
 
-    if getattr(args, "json_output", None):
+    if reports_out is not None:
+        reports_out.extend(reports)
+
+    if emit_output and getattr(args, "json_output", None):
         Path(args.json_output).write_text(render_json_multi(reports), encoding="utf-8")
 
-    if getattr(args, "pr_comment", None):
+    if emit_output and getattr(args, "pr_comment", None):
         Path(args.pr_comment).write_text(
             render_pr_comment([report.to_dict() for report in reports], compare_to=args.compare_to),
             encoding="utf-8",
         )
 
-    if args.html:
+    if emit_output and args.html:
         Path(args.html).write_text(render_html_multi(reports), encoding="utf-8")
         # Not gated on --quiet: the only indication of where --html's output
         # landed (the filename can be an implicit default), so it's useful
         # signal rather than progress noise.
         stderr_console.print(Text("HTML report written to ") + file_link(args.html))
 
-    if args.sarif:
-        rendered_report = render_sarif(reports)
-    elif args.json:
-        rendered_report = render_json_multi(reports)
-    else:
-        rendered_report = None  # Markdown/terminal, handled per-destination below
-
-    if args.output:
-        Path(args.output).write_text(rendered_report or render_markdown_multi(reports), encoding="utf-8")
-    elif rendered_report is not None:
-        sys.stdout.buffer.write(rendered_report.encode("utf-8", errors="replace"))
-        sys.stdout.buffer.write(b"\n")
-    else:
-        stdout_console = make_console(stderr=False, no_color=args.no_color)
-        if stdout_console.is_terminal:
-            if len(reports) > 1:
-                print_summary_table(stdout_console, reports)
-            else:
-                print_report(stdout_console, reports[0])
+    if emit_output:
+        if args.sarif:
+            rendered_report = render_sarif(reports)
+        elif args.json:
+            rendered_report = render_json_multi(reports)
         else:
-            # Not print(): a scanned skill's own description/findings can contain
-            # arbitrary Unicode (em dashes, non-English text, ...), and the console's
-            # default encoding (e.g. cp1252 on Windows) can't represent all of it - 
-            # print() would crash the whole scan over the skill's own text content.
-            output = render_markdown_multi(reports)
-            sys.stdout.buffer.write(output.encode("utf-8", errors="replace"))
+            rendered_report = None  # Markdown/terminal, handled per-destination below
+
+        if args.output:
+            Path(args.output).write_text(rendered_report or render_markdown_multi(reports), encoding="utf-8")
+        elif rendered_report is not None:
+            sys.stdout.buffer.write(rendered_report.encode("utf-8", errors="replace"))
             sys.stdout.buffer.write(b"\n")
+        else:
+            stdout_console = make_console(stderr=False, no_color=args.no_color)
+            if stdout_console.is_terminal:
+                if len(reports) > 1:
+                    print_summary_table(stdout_console, reports)
+                else:
+                    print_report(stdout_console, reports[0])
+            else:
+                # Not print(): a scanned skill's own description/findings can contain
+                # arbitrary Unicode (em dashes, non-English text, ...), and the console's
+                # default encoding (e.g. cp1252 on Windows) can't represent all of it -
+                # print() would crash the whole scan over the skill's own text content.
+                output = render_markdown_multi(reports)
+                sys.stdout.buffer.write(output.encode("utf-8", errors="replace"))
+                sys.stdout.buffer.write(b"\n")
 
     # Always written, independent of --html/-o/--json: those give explicit
     # control over one output for scripting, this gives every format as a
@@ -1049,45 +1109,50 @@ def _run_scan(args: argparse.Namespace) -> int:
     # .medusa/reports/ convention). A write failure (read-only CWD in some CI
     # setups) is a warning, not a scan failure - the real result above already
     # printed successfully.
-    try:
-        reports_dir = Path(".skilltrace") / "reports"
-        reports_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        auto_html = reports_dir / f"skilltrace-scan-{stamp}.html"
-        auto_json = reports_dir / f"skilltrace-scan-{stamp}.json"
-        auto_md = reports_dir / f"skilltrace-scan-{stamp}.md"
-        auto_html.write_text(render_html_multi(reports), encoding="utf-8")
-        auto_json.write_text(render_json_multi(reports), encoding="utf-8")
-        auto_md.write_text(render_markdown_multi(reports), encoding="utf-8")
-        print_reports_generated(stderr_console, html=str(auto_html), json=str(auto_json), markdown=str(auto_md))
-    except OSError as exc:
-        print_warning(stderr_console, f"could not write auto-generated reports: {exc}")
+    if write_artifacts:
+        try:
+            reports_dir = Path(".skilltrace") / "reports"
+            reports_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            auto_html = reports_dir / f"skilltrace-scan-{stamp}.html"
+            auto_json = reports_dir / f"skilltrace-scan-{stamp}.json"
+            auto_md = reports_dir / f"skilltrace-scan-{stamp}.md"
+            auto_html.write_text(render_html_multi(reports), encoding="utf-8")
+            auto_json.write_text(render_json_multi(reports), encoding="utf-8")
+            auto_md.write_text(render_markdown_multi(reports), encoding="utf-8")
+            if emit_output:
+                print_reports_generated(stderr_console, html=str(auto_html), json=str(auto_json), markdown=str(auto_md))
+        except OSError as exc:
+            if emit_output:
+                print_warning(stderr_console, f"could not write auto-generated reports: {exc}")
 
-    findings_by_severity = Counter(f.severity for r in reports for f in r.findings)
-    print_scan_complete(
-        stderr_console,
-        skills_scanned=len(reports),
-        files_scanned=total_files_scanned,
-        findings_by_severity=findings_by_severity,
-        elapsed_s=time.time() - start_time,
-        animation_s=animation_time_s,
-    )
-    suppressed_total = sum(r.suppressed_count for r in reports)
-    if suppressed_total:
-        stderr_console.print(f"Suppressed findings: {suppressed_total}")
-    seen_warnings: set[str] = set()
-    for report in reports:
-        for warning in report.policy_warnings:
-            if warning not in seen_warnings:
-                seen_warnings.add(warning)
-                print_warning(stderr_console, warning)
+    if emit_output:
+        findings_by_severity = Counter(f.severity for r in reports for f in r.findings)
+        print_scan_complete(
+            stderr_console,
+            skills_scanned=len(reports),
+            files_scanned=total_files_scanned,
+            findings_by_severity=findings_by_severity,
+            elapsed_s=time.time() - start_time,
+            animation_s=animation_time_s,
+        )
+        suppressed_total = sum(r.suppressed_count for r in reports)
+        if suppressed_total:
+            stderr_console.print(f"Suppressed findings: {suppressed_total}")
+        seen_warnings: set[str] = set()
+        for report in reports:
+            for warning in report.policy_warnings:
+                if warning not in seen_warnings:
+                    seen_warnings.add(warning)
+                    print_warning(stderr_console, warning)
 
     if had_parse_error:
-        print_error(
-            stderr_console,
-            "one or more SKILL.md files had malformed YAML frontmatter; "
-            "those skills were scanned from the raw body, but the scan is incomplete",
-        )
+        if emit_output:
+            print_error(
+                stderr_console,
+                "one or more SKILL.md files had malformed YAML frontmatter; "
+                "those skills were scanned from the raw body, but the scan is incomplete",
+            )
         return 2
 
     fail_threshold = args.fail_threshold
@@ -1142,14 +1207,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     # After parse_args(): -h/--help exits during parsing, so this naturally
-    # never prints before help text.
-    if not args.quiet:
+    # never prints before help text. MCP owns stdout for JSON-RPC frames, so
+    # the banner stays off even when stderr is a terminal.
+    if not args.quiet and args.command not in {"mcp"}:
         maybe_print_banner(make_console(stderr=True, no_color=args.no_color))
 
     if args.command == "scan":
         return _run_scan(args)
     if args.command == "init":
         return _run_init(args)
+    if args.command == "pre-commit":
+        from sentinel.precommit import run_pre_commit
+
+        return run_pre_commit(args)
+    if args.command == "mcp":
+        from sentinel.mcp_server import run_stdio_server
+
+        return run_stdio_server()
 
     print_welcome(make_console(stderr=False, no_color=args.no_color))
     return 0

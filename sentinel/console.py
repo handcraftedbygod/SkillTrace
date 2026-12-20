@@ -73,6 +73,7 @@ _QUICKSTART = [
     ("skilltrace scan ./my-skill --static", "static-only scan, no Docker required"),
     ("skilltrace scan ./my-skill --html", "also write a self-contained HTML report"),
     ("skilltrace init", "write a starter .skilltrace.yml in the current directory"),
+    ("skilltrace mcp", "run a local MCP server so a client can scan skills over stdio"),
 ]
 
 

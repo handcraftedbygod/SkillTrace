@@ -42,6 +42,7 @@ For the design choices behind that, including why the sandbox uses `strace` rath
 - [Safety model](#safety-model)
 - [Scope and limitations (v1)](#scope-and-limitations-v1)
 - [CI integration](#ci-integration)
+- [MCP server](#mcp-server)
 - [Real-world findings](#real-world-findings)
   - [Validated against a real malicious sample](#validated-against-a-real-malicious-sample)
   - [Ecosystem scan (reconstructed, historical)](#ecosystem-scan-reconstructed-historical)
@@ -108,6 +109,8 @@ skilltrace scan ./my-skill --static --inspect-mcp
 skilltrace scan ./my-skill --no-time-accel   # keep real sleep durations in the sandbox
 skilltrace init
 skilltrace scan ./my-skill --config .skilltrace.yml
+skilltrace pre-commit skills/foo/SKILL.md
+skilltrace mcp
 ```
 
 `skilltrace init` writes a commented `.skilltrace.yml` in the current directory (`--dir` to pick another). `--github-action` (or `--ci`) also writes `.github/workflows/skilltrace.yml`. Existing files are left alone unless `--force` is passed.
@@ -337,7 +340,7 @@ It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a
 
 **SARIF anywhere** - `skilltrace scan <target> --sarif -o skilltrace.sarif` emits SARIF 2.1.0 directly (mutually exclusive with `--json`). Rules carry their MITRE ATT&CK technique as a tag and a `security-severity` score so GitHub buckets alerts as Critical/High/Medium/Low; a collection scan merges every skill's findings into one SARIF run.
 
-**pre-commit** - add SkillTrace to [`.pre-commit-config.yaml`](https://pre-commit.com) for a static (Docker-free) gate whenever a `SKILL.md` changes:
+**pre-commit** - add SkillTrace to [`.pre-commit-config.yaml`](https://pre-commit.com) for a static (Docker-free) gate whenever a skill file changes. The hook maps staged paths such as `skills/foo/SKILL.md` or `skills/foo/scripts/run.py` to their enclosing skill directories, scans each unique skill once, and honors a local `.skilltrace.yml`:
 
 ```yaml
 - repo: https://github.com/handcraftedbygod/SkillTrace
@@ -346,7 +349,45 @@ It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a
     - id: skilltrace
 ```
 
+The same scan is available directly as `skilltrace pre-commit skills/foo/SKILL.md`. If no skill files match, the hook exits 0.
+
 For a periodic re-scan of an already-cleared skill (a `schedule:`-triggered workflow, say) rather than a per-PR gate, pass `--compare-to` with a prior `--json` report, a baseline directory, or a git ref. SkillTrace emits a structured diff of new findings, escalated findings, resolved findings, and new capabilities in both CLI and JSON output. Pair it with `--fail-threshold` to fail CI only on new or escalated findings at that severity, so an already-known HIGH finding does not keep failing a re-scan.
+
+## MCP server
+
+`skilltrace mcp` runs a local [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. Claude Code, Cursor, and other MCP clients can scan a skill before installing or running it. The server uses the same scanner, policy file, and remote-clone path as `skilltrace scan`. A remote URL scan never loads `.skilltrace.yml` from the cloned repository.
+
+Tools:
+
+- `scan_skill` - scan a local path or Git/GitHub URL (`target`, optional `ref`, `mode` default `static`, `config`, `check_osv`, `inspect_mcp`, `fail_on`)
+- `inspect_mcp_config` - inspect an MCP JSON config (`path`)
+- `check_policy` - show the effective `.skilltrace.yml` for a local directory
+
+Claude Code (`~/.claude.json` or project `.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "skilltrace": {
+      "command": "skilltrace",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Cursor (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "skilltrace": {
+      "command": "skilltrace",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ## Real-world findings
 

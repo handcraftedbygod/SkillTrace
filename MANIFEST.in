@@ -3,6 +3,7 @@ include README.md
 include pyproject.toml
 include action.yml
 include MANIFEST.in
+include .pre-commit-hooks.yaml
 recursive-include docker *
 recursive-include sentinel *.py
 prune tests
