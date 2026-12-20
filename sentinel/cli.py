@@ -63,7 +63,10 @@ from sentinel.sandbox import (
     run_skill_in_sandbox,
     select_invocation_candidates,
 )
+from sentinel.correlation import apply_correlation
 from sentinel.mcp import scan_for_mcp_configs
+from sentinel.mcp_inspect import inspect_skill_mcp
+from sentinel.osv import check_skill_osv
 from sentinel.policy import ScanPolicy, apply_policy, load_policy
 from sentinel.semantic_review import (
     PROVIDER_CHOICES,
@@ -109,6 +112,8 @@ _SCAN_EXAMPLES = [
         "skilltrace scan ./my-skill --compare-to report.json",
         "diff against a prior scan, for periodic re-scanning",
     ),
+    ("skilltrace scan ./my-skill --static --check-osv", "look up pinned dependency CVEs on OSV.dev"),
+    ("skilltrace scan ./my-skill --static --inspect-mcp", "inspect live MCP tools/list metadata"),
 ]
 
 _EXIT_CODES = [
@@ -335,6 +340,18 @@ def _build_arg_parser(*, no_color: bool = False) -> argparse.ArgumentParser:
         metavar="FILE",
         help="YAML or JSON policy file for severity overrides, fingerprint suppressions, "
         "and allowlisted domains. Loaded only when this flag is passed, never from the skill directory",
+    )
+    advanced.add_argument(
+        "--check-osv",
+        action="store_true",
+        help="Query OSV.dev for CVEs on pinned requirements.txt / pyproject.toml / package.json "
+        "dependencies (opt-in, needs network; off by default so offline scans stay deterministic)",
+    )
+    advanced.add_argument(
+        "--inspect-mcp",
+        action="store_true",
+        help="Connect to configured MCP servers and scan live tools/list names, descriptions, "
+        "and inputSchema fields (opt-in, bounded timeout/page/byte budgets)",
     )
 
     return parser
@@ -622,6 +639,16 @@ def _run_scan(args: argparse.Namespace) -> int:
                 for result in sandbox_results or []:
                     sandbox_findings.extend(sandbox_result_findings(result))
 
+                osv_coverage: dict = {}
+                if getattr(args, "check_osv", False):
+                    osv_findings, osv_coverage = check_skill_osv(skill_dir)
+                    heuristic_findings = heuristic_findings + osv_findings
+
+                mcp_coverage: dict = {}
+                if getattr(args, "inspect_mcp", False):
+                    mcp_findings, mcp_coverage = inspect_skill_mcp(skill_dir)
+                    heuristic_findings = heuristic_findings + mcp_findings
+
                 if args.semantic_review:
                     try:
                         heuristic_findings = heuristic_findings + review_skill_instructions(
@@ -665,11 +692,19 @@ def _run_scan(args: argparse.Namespace) -> int:
                     "partial": bool(
                         selection.truncated
                         or semantic_coverage.get("semantic_evidence_truncated")
+                        or osv_coverage.get("osv_partial")
+                        or mcp_coverage.get("mcp_partial")
                         or any(
                             f.category in {"unreadable_file", "oversized_file", "analyzer_error"}
                             for f in heuristic_findings
                         )
                     ),
+                    "osv_checked": bool(osv_coverage.get("osv_checked")),
+                    "osv_packages": osv_coverage.get("osv_packages", 0),
+                    "osv_partial": bool(osv_coverage.get("osv_partial")),
+                    "mcp_inspected": bool(mcp_coverage.get("mcp_inspected")),
+                    "mcp_servers": mcp_coverage.get("mcp_servers", 0),
+                    "mcp_partial": bool(mcp_coverage.get("mcp_partial")),
                     "semantic_evidence_truncated": bool(semantic_coverage.get("semantic_evidence_truncated")),
                     "unreadable_files": [
                         f.source for f in heuristic_findings if f.category == "unreadable_file"
@@ -722,6 +757,38 @@ def _run_scan(args: argparse.Namespace) -> int:
                     if policy is not None:
                         reports[0].findings = apply_policy(reports[0].findings, policy)
                     reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+
+            if getattr(args, "inspect_mcp", False) and reports and source_dir not in skill_dirs:
+                extra_mcp, extra_cov = inspect_skill_mcp(source_dir)
+                covered = {
+                    (f.category, f.summary, f.source)
+                    for r in reports
+                    for f in r.findings
+                }
+                fresh = [f for f in extra_mcp if (f.category, f.summary, f.source) not in covered]
+                if fresh:
+                    for finding in fresh:
+                        finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
+                            finding.category, (Confidence.MEDIUM, "")
+                        )
+                    reports[0].findings.extend(fresh)
+                    if extra_cov.get("mcp_partial"):
+                        reports[0].coverage["partial"] = True
+                        reports[0].coverage["mcp_partial"] = True
+                    reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+
+            if len(reports) > 1:
+                correlated = apply_correlation(reports)
+                if correlated:
+                    for finding in correlated:
+                        finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
+                            finding.category, (Confidence.MEDIUM, "")
+                        )
+                    if policy is not None:
+                        for report in reports:
+                            report.findings = apply_policy(report.findings, policy)
+                    for report in reports:
+                        report.risk_score, report.risk_level = compute_risk(report.findings)
 
         if not reports:
             print_error(stderr_console, f"No valid SKILL.md could be parsed under {source_dir}")

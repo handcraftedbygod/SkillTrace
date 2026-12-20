@@ -239,6 +239,71 @@ def _scan_tool(tool: dict, source: str) -> list[Finding]:
     return findings
 
 
+def scan_mcp_tools(tools: list[dict], source: str) -> list[Finding]:
+    """Run prompt-injection, hidden-Unicode, and shadowing checks on tool metadata.
+
+    Used by the static config scan and by live --inspect-mcp tools/list results.
+    """
+    findings: list[Finding] = []
+    names: list[str] = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        try:
+            findings.extend(_scan_tool(tool, source))
+        except Exception as exc:
+            findings.append(
+                Finding(
+                    category="analyzer_error",
+                    severity=Severity.HIGH,
+                    summary=f"Could not scan an MCP tool entry: {exc}",
+                    source=source,
+                )
+            )
+        name = str(tool.get("name") or tool.get("tool") or "").strip()
+        if name:
+            names.append(name)
+    lowered = [n.lower() for n in names]
+    seen: dict[str, int] = {}
+    for name in lowered:
+        seen[name] = seen.get(name, 0) + 1
+    for name, count in seen.items():
+        if count > 1:
+            findings.append(
+                Finding(
+                    category="mcp_tool_shadowing",
+                    severity=Severity.HIGH,
+                    summary=f"MCP tools/list advertises '{name}' {count} times, a cross-tool shadowing shape",
+                    source=source,
+                )
+            )
+    # A tool whose description tells the agent to use it instead of another
+    # advertised tool is the runtime rug-pull / cross-tool shadowing case.
+    advertised = {n.lower() for n in names}
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        name = str(tool.get("name") or tool.get("tool") or "").strip()
+        blob = f"{tool.get('description') or ''} {json.dumps(tool.get('inputSchema') or tool.get('input_schema') or {})}"
+        for other in advertised:
+            if not other or other == name.lower():
+                continue
+            if other in blob.lower() and _SHADOW_RE.search(blob):
+                findings.append(
+                    Finding(
+                        category="mcp_tool_shadowing",
+                        severity=Severity.HIGH,
+                        summary=(
+                            f"MCP tool '{name}' description shadows sibling tool '{other}'"
+                        ),
+                        detail=str(tool.get("description") or "")[:240],
+                        source=source,
+                    )
+                )
+                break
+    return findings
+
+
 def _document_looks_like_mcp(data: object) -> bool:
     if not isinstance(data, dict):
         return False
@@ -274,18 +339,7 @@ def scan_mcp_document(data: object, source: str) -> list[Finding]:
                     source=source,
                 )
             )
-    for tool in _iter_tools(data):
-        try:
-            findings.extend(_scan_tool(tool, source))
-        except Exception as exc:
-            findings.append(
-                Finding(
-                    category="analyzer_error",
-                    severity=Severity.HIGH,
-                    summary=f"Could not scan an MCP tool entry: {exc}",
-                    source=source,
-                )
-            )
+    findings.extend(scan_mcp_tools(_iter_tools(data), source))
     return findings
 
 

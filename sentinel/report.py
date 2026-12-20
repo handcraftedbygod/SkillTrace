@@ -91,6 +91,10 @@ STATIC_FINDING_CATEGORIES = (
     "oversized_file",
     "analyzer_error",
     "mcp_malformed_entry",
+    "osv_vulnerability",
+    "cross_skill_split_relay",
+    "cross_skill_shared_endpoint",
+    "cross_skill_trigger_shadow",
 )
 
 # Confidence: how certain the detection method itself is (deterministic AST/regex
@@ -160,6 +164,10 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "oversized_file": (Confidence.HIGH, ""),
     "analyzer_error": (Confidence.HIGH, ""),
     "mcp_malformed_entry": (Confidence.HIGH, ""),
+    "osv_vulnerability": (Confidence.HIGH, "T1195.001"),
+    "cross_skill_split_relay": (Confidence.MEDIUM, "T1041"),
+    "cross_skill_shared_endpoint": (Confidence.MEDIUM, "T1071"),
+    "cross_skill_trigger_shadow": (Confidence.MEDIUM, "T1036"),
 }
 
 # Plain-language names for what each category means, used to tell a reader
@@ -224,6 +232,10 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "oversized_file": "a file too large to scan fully",
     "analyzer_error": "a scanner check that failed instead of finishing",
     "mcp_malformed_entry": "a malformed MCP server entry",
+    "osv_vulnerability": "a pinned dependency with a known OSV vulnerability",
+    "cross_skill_split_relay": "a split credential-read and exfil pattern across skills",
+    "cross_skill_shared_endpoint": "multiple skills sharing a suspicious endpoint",
+    "cross_skill_trigger_shadow": "overlapping or coercive skill triggers in a collection",
 }
 
 # Below this many near-identical findings (same directory for file opens, same
@@ -1271,6 +1283,14 @@ def _coverage_markdown(coverage: dict) -> list[str]:
         lines.append("- Coverage: partial")
     if coverage.get("semantic_evidence_truncated"):
         lines.append("- Semantic review evidence was truncated")
+    if coverage.get("osv_checked"):
+        lines.append(f"- OSV packages checked: {coverage.get('osv_packages', 0)}")
+    if coverage.get("osv_partial"):
+        lines.append("- OSV lookup coverage: partial")
+    if coverage.get("mcp_inspected"):
+        lines.append(f"- MCP servers inspected: {coverage.get('mcp_servers', 0)}")
+    if coverage.get("mcp_partial"):
+        lines.append("- MCP inspection coverage: partial")
     if skipped:
         for item in skipped:
             path = item.get("path") or item.get("candidate") or item
@@ -1288,6 +1308,28 @@ def _coverage_markdown(coverage: dict) -> list[str]:
             lines.append(f"  - unsupported `{path}` ({runtime})")
     lines.append("")
     return lines
+
+
+CORRELATION_CATEGORIES = (
+    "cross_skill_split_relay",
+    "cross_skill_shared_endpoint",
+    "cross_skill_trigger_shadow",
+)
+
+
+def correlation_findings(reports: list[Report]) -> list[Finding]:
+    seen: set[tuple[str, str]] = set()
+    found: list[Finding] = []
+    for report in reports:
+        for finding in report.findings:
+            if finding.category not in CORRELATION_CATEGORIES:
+                continue
+            key = (finding.category, finding.summary)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(finding)
+    return found
 
 
 def render_json_multi(reports: list[Report]) -> str:
@@ -1310,6 +1352,14 @@ def render_markdown_multi(reports: list[Report]) -> str:
         f"_{risk_guidance(worst)}_"
     )
     parts = [header]
+    correlated = correlation_findings(reports)
+    if correlated:
+        lines = ["## Collection correlation", ""]
+        for finding in correlated:
+            lines.append(
+                f"- **[{finding.severity.value.upper()}]** {finding.summary}{_confidence_suffix(finding)}"
+            )
+        parts.append("\n".join(lines))
     parts.extend(render_markdown(r) for r in reports)
     return "\n\n---\n\n".join(parts)
 
@@ -1540,7 +1590,14 @@ def render_html_multi(reports: list[Report]) -> str:
             f"{r.risk_level.value.upper()} ({r.risk_score})</summary>{_report_body_html(r)}</details>"
             for r in ranked
         )
-        body = f"<h1>{html.escape(title)}</h1>{masthead}{overall_risk}{summary_table}{details}"
+        correlated = correlation_findings(reports)
+        correlation_html = ""
+        if correlated:
+            correlation_html = _section_html("Collection correlation", correlated, "")
+        body = (
+            f"<h1>{html.escape(title)}</h1>{masthead}{overall_risk}"
+            f"{correlation_html}{summary_table}{details}"
+        )
 
     return (
         "<!doctype html><html><head><meta charset=\"utf-8\">"
