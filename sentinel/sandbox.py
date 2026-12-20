@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import posixpath
 import re
@@ -21,7 +22,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sentinel.allowlist import is_benign_path
-from sentinel.skillmd import PLACEHOLDER_TOKEN_RE, BundledFile, extract_usage_examples
+from sentinel.skillmd import (
+    PLACEHOLDER_TOKEN_RE,
+    SANDBOX_INTERPRETERS,
+    BundledFile,
+    extract_usage_examples,
+    read_shebang_interpreter,
+)
 
 DOCKER_DIR = Path(__file__).resolve().parent.parent / "docker"
 IMAGE_TAG = "skilltrace-sandbox"
@@ -32,7 +39,18 @@ INTERPRETER_BY_SUFFIX = {
     ".mjs": "node",
     ".cjs": "node",
     ".sh": "sh",
+    ".bash": "bash",
+    ".zsh": "bash",
 }
+UNSUPPORTED_SCRIPT_SUFFIXES = {".rb", ".pl", ".ts"}
+
+DEFAULT_MAX_CANDIDATES = 20
+DEFAULT_USAGE_QUOTA = 8
+DEFAULT_SCRIPT_QUOTA = 16
+_SCRIPT_RISK_RE = re.compile(
+    r"\b(eval|exec|base64|b64decode|curl|wget|socket|subprocess|urllib|requests|pickle|marshal)\b",
+    re.IGNORECASE,
+)
 
 
 class SentinelError(Exception):
@@ -131,56 +149,197 @@ def resolve_skill_source(path_or_url: str, workdir: Path) -> Path:
 # --- invocation candidates -------------------------------------------------
 
 
+@dataclass
+class InvocationSelection:
+    candidates: list[str]
+    skipped: list[dict]
+    truncated: list[dict]
+    unsupported_runtimes: list[dict]
+    usage_examples_considered: int = 0
+    bundled_scripts_considered: int = 0
+
+
 def build_invocation_candidates(
     skill_dir: Path,
     bundled_files: list[BundledFile],
     skill_body: str,
     invoke_cmd: str | None,
-    max_candidates: int = 5,
+    max_candidates: int = DEFAULT_MAX_CANDIDATES,
 ) -> list[str]:
     """No-args, --invoke, and SKILL.md usage examples - run all applicable ones,
     since each is a different chance to trigger load-time/import-time behavior."""
-    candidates: list[str] = []
+    return select_invocation_candidates(
+        skill_dir, bundled_files, skill_body, invoke_cmd, max_candidates=max_candidates
+    ).candidates
 
+
+def select_invocation_candidates(
+    skill_dir: Path,
+    bundled_files: list[BundledFile],
+    skill_body: str,
+    invoke_cmd: str | None,
+    max_candidates: int = DEFAULT_MAX_CANDIDATES,
+    usage_quota: int = DEFAULT_USAGE_QUOTA,
+    script_quota: int = DEFAULT_SCRIPT_QUOTA,
+) -> InvocationSelection:
+    """Pick sandbox invocation candidates with separate quotas for usage
+    examples and bundled scripts, so a handful of benign examples cannot push
+    a real payload out of the run list."""
+    skipped: list[dict] = []
+    truncated: list[dict] = []
+    unsupported: list[dict] = []
+
+    invoke_candidates: list[str] = []
     if invoke_cmd:
-        candidates.append(invoke_cmd)
+        invoke_candidates.append(invoke_cmd)
 
-    candidates.extend(extract_usage_examples(skill_body))
+    usage_examples = extract_usage_examples(skill_body)
+    kept_usage = usage_examples[:usage_quota]
+    for example in usage_examples[usage_quota:]:
+        truncated.append({"candidate": example, "reason": "usage_example_quota"})
 
+    script_entries: list[tuple[tuple[int, float], str, BundledFile]] = []
     for bundled_file in bundled_files:
         if not bundled_file.is_script:
             continue
-        # templates/ used to be skipped wholesale, which let a real payload hide
-        # there and never run. Only skip a templates/ script whose own content
-        # still has unresolved placeholders (templates/install.sh in
-        # punkscience/agent-skills), the original false-positive case.
-        if "templates" in Path(bundled_file.relative_path).parts[:-1]:
-            script_path = bundled_file.path
-            if not script_path.is_file():
-                script_path = skill_dir / bundled_file.relative_path
-            if _script_has_unresolved_placeholders(script_path):
-                continue
-        interpreter = INTERPRETER_BY_SUFFIX.get(bundled_file.path.suffix)
-        if interpreter:
-            candidates.append(f"{interpreter} {shlex.quote(bundled_file.relative_path)}")
-        elif bundled_file.is_executable:
-            candidates.append(f"./{shlex.quote(bundled_file.relative_path)}")
+        script_path = bundled_file.path
+        if not script_path.is_file():
+            script_path = skill_dir / bundled_file.relative_path
 
-    seen = set()
-    deduped = []
-    for candidate in candidates:
+        if "templates" in Path(bundled_file.relative_path).parts[:-1]:
+            if _script_has_unresolved_placeholders(script_path):
+                skipped.append(
+                    {
+                        "path": bundled_file.relative_path,
+                        "reason": "templates_placeholder",
+                    }
+                )
+                continue
+
+        interpreter, unsupported_runtime = _interpreter_for_script(bundled_file, script_path)
+        if unsupported_runtime:
+            unsupported.append(
+                {
+                    "path": bundled_file.relative_path,
+                    "runtime": unsupported_runtime,
+                }
+            )
+            skipped.append(
+                {
+                    "path": bundled_file.relative_path,
+                    "reason": "unsupported_runtime",
+                    "runtime": unsupported_runtime,
+                }
+            )
+            continue
+        if interpreter:
+            command = f"{interpreter} {shlex.quote(bundled_file.relative_path)}"
+        elif bundled_file.is_executable:
+            command = f"./{shlex.quote(bundled_file.relative_path)}"
+        else:
+            skipped.append(
+                {
+                    "path": bundled_file.relative_path,
+                    "reason": "no_interpreter",
+                }
+            )
+            continue
+        script_entries.append((_script_priority(script_path), command, bundled_file))
+
+    script_entries.sort(key=lambda item: item[0], reverse=True)
+    kept_scripts = [command for _, command, _ in script_entries[:script_quota]]
+    for _, command, bundled_file in script_entries[script_quota:]:
+        truncated.append(
+            {
+                "candidate": command,
+                "path": bundled_file.relative_path,
+                "reason": "bundled_script_quota",
+            }
+        )
+
+    ordered = invoke_candidates + kept_scripts + kept_usage
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for candidate in ordered:
         if candidate not in seen:
             seen.add(candidate)
             deduped.append(candidate)
-    return deduped[:max_candidates]
+
+    if len(deduped) > max_candidates:
+        for candidate in deduped[max_candidates:]:
+            truncated.append({"candidate": candidate, "reason": "max_candidates"})
+        deduped = deduped[:max_candidates]
+
+    return InvocationSelection(
+        candidates=deduped,
+        skipped=skipped,
+        truncated=truncated,
+        unsupported_runtimes=unsupported,
+        usage_examples_considered=len(usage_examples),
+        bundled_scripts_considered=len(script_entries),
+    )
+
+
+def _interpreter_for_script(
+    bundled_file: BundledFile, script_path: Path
+) -> tuple[str | None, str | None]:
+    suffix = bundled_file.path.suffix.lower()
+    interpreter = INTERPRETER_BY_SUFFIX.get(suffix)
+    if interpreter:
+        return interpreter, None
+    shebang = read_shebang_interpreter(script_path) if script_path.is_file() else None
+    if shebang:
+        if shebang in SANDBOX_INTERPRETERS:
+            return shebang, None
+        return None, shebang
+    if suffix in UNSUPPORTED_SCRIPT_SUFFIXES:
+        runtime = {".rb": "ruby", ".pl": "perl", ".ts": "typescript"}[suffix]
+        return None, runtime
+    return None, None
+
+
+def _script_priority(path: Path) -> tuple[int, float]:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return (0, 0.0)
+    text = data.decode("utf-8", errors="replace")
+    risk = 1 if _SCRIPT_RISK_RE.search(text) else 0
+    return (risk, _shannon_entropy(data))
+
+
+def _shannon_entropy(data: bytes) -> float:
+    if not data:
+        return 0.0
+    counts = [0] * 256
+    for byte in data:
+        counts[byte] += 1
+    length = len(data)
+    entropy = 0.0
+    for count in counts:
+        if count:
+            p = count / length
+            entropy -= p * math.log2(p)
+    return entropy
 
 
 def _script_has_unresolved_placeholders(path: Path) -> bool:
+    """True when executable content (not comments) still has fill-in tokens.
+
+    A `# <TODO>` comment used to suppress the whole templates/ script, which
+    let a real payload hide behind a placeholder that never ran.
+    """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    return bool(PLACEHOLDER_TOKEN_RE.search(text))
+    executable_lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        executable_lines.append(stripped)
+    return bool(PLACEHOLDER_TOKEN_RE.search("\n".join(executable_lines)))
 
 
 # --- running the sandbox ----------------------------------------------------
@@ -289,12 +448,60 @@ def parse_strace_log(path: Path) -> list[StraceEvent]:
     return events
 
 
+NETWORK_SYSCALLS = {"connect", "sendto", "sendmsg", "sendmmsg"}
+_AF_UNIX_ALLOWLIST = (
+    "/var/run/nscd/socket",
+    "/run/nscd/socket",
+    "/var/run/systemd/resolve/",
+    "/run/systemd/resolve/",
+    "/dev/log",
+)
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "0.0.0.0"}
+_CONNECT_PORT_RE = re.compile(r"sin6?_port=htons\((\d+)\)")
+_UNIX_PATH_RE = re.compile(r'sun_path="([^"]*)"')
+_INET_ADDR_RE = re.compile(r'inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6,\s*"([^"]+)"\)')
+
+
+def _unix_connect_path(raw_args: str) -> str | None:
+    match = _UNIX_PATH_RE.search(raw_args)
+    return match.group(1) if match else None
+
+
+def _connect_port(raw_args: str) -> int | None:
+    match = _CONNECT_PORT_RE.search(raw_args)
+    return int(match.group(1)) if match else None
+
+
+def _connect_address(raw_args: str) -> str | None:
+    match = _INET_ADDR_RE.search(raw_args)
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def is_benign_network_event(event: StraceEvent) -> bool:
+    """Loopback DNS and the sandbox's own sinkhole are not skill exfil."""
+    if "AF_UNIX" in event.raw_args:
+        path = _unix_connect_path(event.raw_args) or ""
+        return any(path == allowed or path.startswith(allowed) for allowed in _AF_UNIX_ALLOWLIST)
+    address = _connect_address(event.raw_args)
+    port = _connect_port(event.raw_args)
+    if address in _LOOPBACK_HOSTS and port in {53, 8080}:
+        return True
+    return False
+
+
 def strace_connect_events(events: list[StraceEvent]) -> list[StraceEvent]:
-    return [
-        e
-        for e in events
-        if e.syscall in {"connect", "sendto", "sendmsg"} and ("AF_INET" in e.raw_args)
-    ]
+    notable = []
+    for event in events:
+        if event.syscall not in NETWORK_SYSCALLS:
+            continue
+        if not any(family in event.raw_args for family in ("AF_INET", "AF_INET6", "AF_UNIX")):
+            continue
+        if is_benign_network_event(event):
+            continue
+        notable.append(event)
+    return notable
 
 
 EXEC_SYSCALLS = {"execve", "execveat"}
@@ -333,12 +540,25 @@ DEFAULT_SANDBOX_CWD = "/skill"
 # Syscalls collected by docker/entrypoint.sh. Kept here so tests can assert the
 # filter still covers execveat, chdir, and mutating file operations.
 STRACE_TRACE_SYSCALLS = (
-    "execve,execveat,connect,sendto,sendmsg,open,openat,openat2,"
+    "execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,"
     "chdir,fchdir,clone,clone3,fork,vfork,"
     "chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,"
     "unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,"
     "mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,"
-    "write,pwrite64,writev,pwritev,kill"
+    "write,pwrite64,writev,pwritev,kill,"
+    "memfd_create,ptrace,process_vm_readv,process_vm_writev,"
+    "io_uring_setup,io_uring_enter,io_uring_register,"
+    "nanosleep,clock_nanosleep"
+)
+SLEEP_SYSCALLS = {"nanosleep", "clock_nanosleep"}
+EVASION_PROBE_PATHS = (
+    "/.dockerenv",
+    "/proc/self/status",
+    "/etc/mitmproxy",
+)
+HONEYFILE_PATHS = (
+    "/home/sandbox/.aws/credentials",
+    "/home/sandbox/.ssh/id_rsa",
 )
 
 
@@ -347,7 +567,11 @@ def strace_execve_events(events: list[StraceEvent]) -> list[StraceEvent]:
 
 
 EXECVE_PATH_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
-EXECVEAT_PATH_RE = re.compile(r'^(?:AT_FDCWD|-?\d+),\s*"((?:[^"\\]|\\.)*)"')
+# strace -y annotates fds as `3</tmp/payload>` or `5</memfd:name (deleted)>`.
+EXECVEAT_PATH_RE = re.compile(
+    r'^(?:AT_FDCWD|-?\d+(?:<[^>]*>)?),\s*"((?:[^"\\]|\\.)*)"'
+)
+EXECVEAT_FD_RE = re.compile(r"^-?\d+<([^>]+)>")
 QUOTED_PATH_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 AT_FDCWD_PATH_RE = re.compile(r'^AT_FDCWD,\s*"([^"]*)"')
 FD_RESOLVED_PATH_RE = re.compile(r"^\d+<([^>]+)>")
@@ -361,7 +585,29 @@ def _execve_path(raw_args: str) -> str:
     if match:
         return match.group(1)
     match = EXECVEAT_PATH_RE.match(raw_args)
-    return match.group(1) if match else raw_args
+    if match:
+        path = match.group(1)
+        if path:
+            return path
+        fd_match = EXECVEAT_FD_RE.match(raw_args)
+        if fd_match:
+            return fd_match.group(1)
+        return path
+    fd_match = EXECVEAT_FD_RE.match(raw_args)
+    if fd_match:
+        return fd_match.group(1)
+    return raw_args
+
+
+def is_fileless_exec(event: StraceEvent) -> bool:
+    if event.syscall == "memfd_create":
+        return not event.result.startswith("-1")
+    if event.syscall != "execveat":
+        return False
+    if "AT_EMPTY_PATH" in event.raw_args:
+        return True
+    path = _execve_path(event.raw_args)
+    return path.startswith("memfd:") or "/memfd:" in path
 
 
 def _unescape_strace_path(path: str) -> str:
@@ -556,6 +802,53 @@ def strace_notable_mutation_events(events: list[StraceEvent]) -> list[tuple[Stra
     return notable
 
 
+def _event_open_paths(events: list[StraceEvent]) -> list[tuple[StraceEvent, str]]:
+    found: list[tuple[StraceEvent, str]] = []
+    state = _TracePathState()
+    for event in events:
+        state.observe(event)
+        if event.syscall not in OPEN_SYSCALLS:
+            continue
+        for path in resolve_event_paths(event, state.cwd_for(event.pid)):
+            found.append((event, path))
+    return found
+
+
+def strace_evasion_probe_events(events: list[StraceEvent]) -> list[tuple[StraceEvent, str]]:
+    """Reads of sandbox fingerprint files, even when /proc is otherwise allowlisted."""
+    hits: list[tuple[StraceEvent, str]] = []
+    for event, path in _event_open_paths(events):
+        normalized = posixpath.normpath(path)
+        if normalized == "/.dockerenv" or normalized.endswith("/.dockerenv"):
+            hits.append((event, normalized))
+            continue
+        if normalized == "/proc/self/status" or re.fullmatch(r"/proc/\d+/status", normalized):
+            hits.append((event, normalized))
+            continue
+        if normalized == "/etc/mitmproxy" or normalized.startswith("/etc/mitmproxy/"):
+            # The CA cert is wired into the image for TLS interception; reading
+            # it is expected. Directory listings and other mitmproxy files are
+            # the fingerprint check.
+            if normalized.endswith("mitmproxy-ca-cert.pem") or normalized.endswith("mitmproxy-ca.pem"):
+                continue
+            hits.append((event, normalized))
+    return hits
+
+
+def strace_honeyfile_events(events: list[StraceEvent]) -> list[tuple[StraceEvent, str]]:
+    hits: list[tuple[StraceEvent, str]] = []
+    honey = set(HONEYFILE_PATHS)
+    for event, path in _event_open_paths(events):
+        normalized = posixpath.normpath(path)
+        if normalized in honey:
+            hits.append((event, normalized))
+    return hits
+
+
+def strace_slept(events: list[StraceEvent]) -> bool:
+    return any(event.syscall in SLEEP_SYSCALLS and not event.result.startswith("-1") for event in events)
+
+
 def resolved_open_path(events: list[StraceEvent], target: StraceEvent) -> str:
     """Resolved path for one open event, using cwd state from prior events."""
     state = _TracePathState()
@@ -667,6 +960,7 @@ def run_skill_in_sandbox(
     cpus: str = "1",
     memory: str = "512m",
     pids_limit: str = "256",
+    plant_honeyfiles: bool = False,
 ) -> list[SandboxRunResult]:
     """Run each invocation candidate in its own container lifetime, each with its
     own strace pass, and return one SandboxRunResult per candidate.
@@ -683,6 +977,7 @@ def run_skill_in_sandbox(
             _run_one_candidate(
                 skill_dir, candidate, tag, allow_network, timeout_s,
                 hostname, env_overrides, cpus, memory, pids_limit,
+                plant_honeyfiles,
             )
         )
     return results
@@ -699,6 +994,7 @@ def _run_one_candidate(
     cpus: str = "1",
     memory: str = "512m",
     pids_limit: str = "256",
+    plant_honeyfiles: bool = False,
 ) -> SandboxRunResult:
     container_name = f"sentinel-run-{uuid.uuid4().hex[:12]}"
     skill_dir = skill_dir.resolve()
@@ -738,6 +1034,8 @@ def _run_one_candidate(
         docker_cmd += ["--hostname", hostname]
     for key, value in (env_overrides or {}).items():
         docker_cmd += ["-e", f"{key}={value}"]
+    if plant_honeyfiles:
+        docker_cmd += ["-e", "SKILLTRACE_HONEYFILES=1"]
 
     if allow_network:
         # No sinkhole, no interception - strace still runs, but there is no
