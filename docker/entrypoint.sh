@@ -32,12 +32,16 @@ chmod 1777 /scratch
 # before dropping privileges and writes via the retained fd.
 for f in strace.log mitm.log dnsmasq.log; do : > "/scratch/${f}"; chmod 600 "/scratch/${f}"; done
 chown mitmproxy /scratch/mitm.log
-# Language-level telemetry is written by the unprivileged skill process, so the
-# file has to be writable by `sandbox`. strace remains the authoritative record
-# of files, execs, and sockets.
+# Runtime telemetry is collected by a root logger. The skill can append events
+# to the FIFO but cannot truncate the root-owned log to hide a clamped sleep.
 : > /scratch/runtime.jsonl
-chown sandbox:sandbox /scratch/runtime.jsonl
-chmod 600 /scratch/runtime.jsonl
+chmod 644 /scratch/runtime.jsonl
+rm -f /scratch/runtime.pipe
+mkfifo /scratch/runtime.pipe
+chmod 622 /scratch/runtime.pipe
+python3 /opt/sentinel/runtime_logger.py &
+RUNTIME_LOGGER_PID=$!
+export SKILLTRACE_RUNTIME_LOG=/scratch/runtime.pipe
 
 if [ "${ALLOW_NETWORK}" != "1" ]; then
     echo "nameserver 127.0.0.1" > /etc/resolv.conf
@@ -116,7 +120,7 @@ else
 fi
 export NODE_OPTIONS="--require=/opt/sentinel/node_preload.cjs"
 export PYTHONPATH="/opt/sentinel/pypreload"
-export SKILLTRACE_RUNTIME_LOG="/scratch/runtime.jsonl"
+export SKILLTRACE_RUNTIME_LOG="${SKILLTRACE_RUNTIME_LOG:-/scratch/runtime.pipe}"
 
 # The skill runs as `sandbox`, not root - so if the host skill dir was mounted
 # with permissions that user can't read, the candidate would fail to even start
@@ -182,12 +186,12 @@ fi
 # -y annotates fds with resolved paths so a write/chmod after chdir still
 # shows the real target. The filter covers process execution (including
 # execveat), cwd changes, opens, network sends, and mutating file syscalls.
-strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill,memfd_create,ptrace,process_vm_readv,process_vm_writev,io_uring_setup,io_uring_enter,io_uring_register,nanosleep,clock_nanosleep -o /scratch/strace.log -u sandbox -- "${TRACE_CMD[@]}"
+strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,creat,stat,lstat,newfstatat,statx,chdir,fchdir,clone,clone3,fork,vfork,chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,mkdir,mkdirat,rmdir,symlink,symlinkat,link,linkat,write,pwrite64,writev,pwritev,kill,memfd_create,ptrace,process_vm_readv,process_vm_writev,io_uring_setup,io_uring_enter,io_uring_register,nanosleep,clock_nanosleep -o /scratch/strace.log -u sandbox -- "${TRACE_CMD[@]}"
 STRACE_EXIT=$?
 set -e
 
-if [ -n "${DNSMASQ_PID}" ] || [ -n "${MITM_PID}" ]; then
-    kill ${DNSMASQ_PID} ${MITM_PID} 2>/dev/null || true
+if [ -n "${DNSMASQ_PID}" ] || [ -n "${MITM_PID}" ] || [ -n "${RUNTIME_LOGGER_PID:-}" ]; then
+    kill ${DNSMASQ_PID} ${MITM_PID} ${RUNTIME_LOGGER_PID:-} 2>/dev/null || true
 fi
 
 # dnsmasq drops root privileges after binding port 53 and writes its log as

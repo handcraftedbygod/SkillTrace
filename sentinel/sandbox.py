@@ -21,7 +21,13 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sentinel.allowlist import is_benign_path, is_own_proc_maps, is_sensitive_path
+from sentinel.allowlist import (
+    is_benign_path,
+    is_own_proc_maps,
+    is_sensitive_path,
+    unwrap_proc_cwd,
+    unwrap_proc_root,
+)
 from sentinel.skillmd import (
     PLACEHOLDER_TOKEN_RE,
     SANDBOX_INTERPRETERS,
@@ -615,7 +621,10 @@ _AF_UNIX_ALLOWLIST = (
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "0.0.0.0"}
 _CONNECT_PORT_RE = re.compile(r"sin6?_port=htons\((\d+)\)")
 _UNIX_PATH_RE = re.compile(r'sun_path="([^"]*)"')
-_INET_ADDR_RE = re.compile(r'inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6,\s*"([^"]+)"\)')
+# strace 6 prints IPv6 as inet_pton(AF_INET6, "::1", &sin6_addr), not
+# inet_pton(AF_INET6, "::1"). Requiring the closing paren hid the address
+# and made loopback IPv6 DNS look like a notable connection.
+_INET_ADDR_RE = re.compile(r'inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6,\s*"([^"]+)"')
 
 
 def _unix_connect_path(raw_args: str) -> str | None:
@@ -661,7 +670,9 @@ def strace_connect_events(events: list[StraceEvent]) -> list[StraceEvent]:
 
 
 EXEC_SYSCALLS = {"execve", "execveat"}
-OPEN_SYSCALLS = {"open", "openat", "openat2"}
+OPEN_SYSCALLS = {"open", "openat", "openat2", "creat"}
+STAT_SYSCALLS = {"stat", "lstat", "newfstatat", "statx"}
+FILE_ACCESS_SYSCALLS = OPEN_SYSCALLS | STAT_SYSCALLS
 MUTATION_SYSCALLS = {
     "chmod",
     "fchmod",
@@ -696,7 +707,8 @@ DEFAULT_SANDBOX_CWD = "/skill"
 # Syscalls collected by docker/entrypoint.sh. Kept here so tests can assert the
 # filter still covers execveat, chdir, and mutating file operations.
 STRACE_TRACE_SYSCALLS = (
-    "execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,"
+    "execve,execveat,connect,sendto,sendmsg,sendmmsg,open,openat,openat2,creat,"
+    "stat,lstat,newfstatat,statx,"
     "chdir,fchdir,clone,clone3,fork,vfork,"
     "chmod,fchmod,fchmodat,chown,lchown,fchown,fchownat,"
     "unlink,unlinkat,rename,renameat,renameat2,truncate,ftruncate,"
@@ -725,11 +737,12 @@ def strace_execve_events(events: list[StraceEvent]) -> list[StraceEvent]:
 EXECVE_PATH_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 # strace -y annotates fds as `3</tmp/payload>` or `5</memfd:name (deleted)>`.
 EXECVEAT_PATH_RE = re.compile(
-    r'^(?:AT_FDCWD|-?\d+(?:<[^>]*>)?),\s*"((?:[^"\\]|\\.)*)"'
+    r'^(?:AT_FDCWD(?:<[^>]*>)?|-?\d+(?:<[^>]*>)?),\s*"((?:[^"\\]|\\.)*)"'
 )
 EXECVEAT_FD_RE = re.compile(r"^-?\d+<([^>]+)>")
 QUOTED_PATH_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
-AT_FDCWD_PATH_RE = re.compile(r'^AT_FDCWD,\s*"([^"]*)"')
+AT_FDCWD_PATH_RE = re.compile(r'^AT_FDCWD(?:<([^>]*)>)?,\s*"((?:[^"\\]|\\.)*)"')
+DIRFD_PATH_RE = re.compile(r'^(\d+)<([^>]+)>,\s*"((?:[^"\\]|\\.)*)"')
 FD_RESOLVED_PATH_RE = re.compile(r"^\d+<([^>]+)>")
 RESULT_RESOLVED_PATH_RE = re.compile(r"^\d+<([^>]+)>")
 CHDIR_PATH_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
@@ -801,7 +814,31 @@ def _first_quoted_path(raw_args: str) -> str | None:
 
 def _at_fdcwd_path(raw_args: str) -> str | None:
     match = AT_FDCWD_PATH_RE.match(raw_args)
-    return match.group(1) if match else None
+    return _unescape_strace_path(match.group(2)) if match else None
+
+
+def _at_fdcwd_base(raw_args: str) -> str | None:
+    match = AT_FDCWD_PATH_RE.match(raw_args)
+    if not match:
+        return None
+    annotated = match.group(1)
+    if annotated and annotated.startswith("/"):
+        return posixpath.normpath(annotated)
+    return None
+
+
+def _dirfd_relative_path(raw_args: str) -> tuple[str, str] | None:
+    match = DIRFD_PATH_RE.match(raw_args)
+    if not match:
+        return None
+    directory = match.group(2)
+    if not directory.startswith("/"):
+        return None
+    return posixpath.normpath(directory), _unescape_strace_path(match.group(3))
+
+
+def _canonicalize_traced_path(path: str, cwd: str) -> str:
+    return unwrap_proc_cwd(unwrap_proc_root(path), cwd)
 
 
 class _TracePathState:
@@ -835,29 +872,41 @@ class _TracePathState:
 def resolve_event_paths(event: StraceEvent, cwd: str) -> list[str]:
     """Filesystem paths this event touched, resolved against cwd / strace -y."""
     resolved_from_result = _resolved_path_from_result(event.result)
-    if event.syscall in OPEN_SYSCALLS:
-        raw_path = _at_fdcwd_path(event.raw_args)
-        if raw_path is None:
-            raw_path = _first_quoted_path(event.raw_args)
+    if event.syscall in FILE_ACCESS_SYSCALLS:
         if resolved_from_result:
-            return [posixpath.normpath(resolved_from_result)]
+            return [_canonicalize_traced_path(resolved_from_result, cwd)]
+        raw_path = _at_fdcwd_path(event.raw_args)
+        annotated_cwd = _at_fdcwd_base(event.raw_args)
         if raw_path is None:
-            return []
-        return [_join_cwd(cwd, raw_path)]
+            dirfd = _dirfd_relative_path(event.raw_args)
+            if dirfd is not None:
+                directory, relative = dirfd
+                return [_canonicalize_traced_path(_join_cwd(directory, relative), cwd)]
+            raw_path = _first_quoted_path(event.raw_args)
+        if raw_path is None:
+            fd_path = _resolved_path_from_fd_arg(event.raw_args)
+            return [_canonicalize_traced_path(fd_path, cwd)] if fd_path else []
+        base = annotated_cwd or cwd
+        return [_canonicalize_traced_path(_join_cwd(base, raw_path), base)]
 
     if event.syscall in {"write", "pwrite64", "writev", "pwritev", "ftruncate", "fchmod", "fchown"}:
         fd_path = _resolved_path_from_fd_arg(event.raw_args)
-        return [posixpath.normpath(fd_path)] if fd_path else []
+        return [_canonicalize_traced_path(fd_path, cwd)] if fd_path else []
 
     if event.syscall in {"rename", "renameat", "renameat2", "link", "linkat", "symlink", "symlinkat"}:
         paths = [_unescape_strace_path(p) for p in QUOTED_PATH_RE.findall(event.raw_args)]
-        return [_join_cwd(cwd, p) for p in paths]
+        return [_canonicalize_traced_path(_join_cwd(cwd, p), cwd) for p in paths]
 
     if event.syscall in MUTATION_SYSCALLS:
         raw_path = _at_fdcwd_path(event.raw_args) or _first_quoted_path(event.raw_args)
         if raw_path is None:
+            dirfd = _dirfd_relative_path(event.raw_args)
+            if dirfd is not None:
+                directory, relative = dirfd
+                return [_canonicalize_traced_path(_join_cwd(directory, relative), cwd)]
             return []
-        return [_join_cwd(cwd, raw_path)]
+        annotated_cwd = _at_fdcwd_base(event.raw_args) or cwd
+        return [_canonicalize_traced_path(_join_cwd(annotated_cwd, raw_path), annotated_cwd)]
 
     return []
 
@@ -935,12 +984,17 @@ def strace_notable_openat_events(events: list[StraceEvent]) -> list[StraceEvent]
     state = _TracePathState()
     for e in events:
         state.observe(e)
-        if e.syscall not in OPEN_SYSCALLS:
+        if e.syscall not in FILE_ACCESS_SYSCALLS:
             continue
         paths = resolve_event_paths(e, state.cwd_for(e.pid))
         if not paths:
             continue
         raw_path = paths[0]
+        # Interpreters stat many non-allowlisted paths at startup
+        # (user site-packages, /opt). Only sensitive stats are findings;
+        # honeyfile/evasion probes are classified separately.
+        if e.syscall in STAT_SYSCALLS and not is_sensitive_path(raw_path):
+            continue
         if not _path_is_notable(raw_path, e.result, e.pid):
             continue
         notable.append(e)
@@ -967,7 +1021,7 @@ def _event_open_paths(events: list[StraceEvent]) -> list[tuple[StraceEvent, str]
     state = _TracePathState()
     for event in events:
         state.observe(event)
-        if event.syscall not in OPEN_SYSCALLS:
+        if event.syscall not in FILE_ACCESS_SYSCALLS:
             continue
         for path in resolve_event_paths(event, state.cwd_for(event.pid)):
             found.append((event, path))

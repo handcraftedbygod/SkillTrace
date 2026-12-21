@@ -83,6 +83,7 @@ COPY mitmproxy-addon.py /opt/sentinel/mitmproxy-addon.py
 COPY entrypoint.sh /opt/sentinel/entrypoint.sh
 COPY node_preload.cjs /opt/sentinel/node_preload.cjs
 COPY sitecustomize.py /opt/sentinel/pypreload/sitecustomize.py
+COPY runtime_logger.py /opt/sentinel/runtime_logger.py
 COPY sleep_clamp.c /tmp/sleep_clamp.c
 RUN gcc -shared -fPIC -O2 -o /opt/sentinel/sleep_clamp.so /tmp/sleep_clamp.c -ldl \
     && rm /tmp/sleep_clamp.c \
@@ -90,7 +91,7 @@ RUN gcc -shared -fPIC -O2 -o /opt/sentinel/sleep_clamp.so /tmp/sleep_clamp.c -ld
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* \
     && chmod +x /opt/sentinel/entrypoint.sh \
-    && chmod 644 /opt/sentinel/node_preload.cjs /opt/sentinel/pypreload/sitecustomize.py /opt/sentinel/sleep_clamp.so
+    && chmod 644 /opt/sentinel/node_preload.cjs /opt/sentinel/pypreload/sitecustomize.py /opt/sentinel/sleep_clamp.so /opt/sentinel/runtime_logger.py
 
 # Pre-bake mitmproxy's CA at build time (not on first run) so it can be
 # trusted system-wide before the traced process ever starts, avoiding a

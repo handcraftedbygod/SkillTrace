@@ -26,8 +26,26 @@ const MAX_INTERVAL_TICKS = 8;
 const PROXY_URL = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || "http://127.0.0.1:8888";
 
 function emit(record) {
+  const line = JSON.stringify({ timestamp: Date.now() / 1000, ...record }) + "\n";
   try {
-    fs.appendFileSync(LOG, JSON.stringify({ timestamp: Date.now() / 1000, ...record }) + "\n");
+    // appendFileSync uses O_CREAT, which fs.protected_fifos rejects for a
+    // root-owned FIFO in sticky /scratch.
+    let fifo = false;
+    try {
+      fifo = fs.statSync(LOG).isFIFO();
+    } catch (_) {
+      fifo = false;
+    }
+    if (fifo) {
+      const fd = fs.openSync(LOG, fs.constants.O_WRONLY);
+      try {
+        fs.writeSync(fd, line);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return;
+    }
+    fs.appendFileSync(LOG, line);
   } catch (_) {
     /* telemetry is best-effort; strace remains the authoritative trace */
   }

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import time
 import traceback
@@ -46,9 +47,26 @@ def _emit(api: str, requested_s: float) -> None:
         "caller": _caller(),
         "timestamp": _ORIG_TIME(),
     }
+    _append_runtime_log(json.dumps(record) + "\n")
+
+
+def _append_runtime_log(line: str) -> None:
+    # open(..., "a") uses O_CREAT. On a sticky world-writable /scratch,
+    # fs.protected_fifos denies O_CREAT of a FIFO the caller does not own.
     try:
+        mode = os.stat(_LOG).st_mode
+    except OSError:
+        mode = 0
+    try:
+        if stat.S_ISFIFO(mode):
+            fd = os.open(_LOG, os.O_WRONLY)
+            try:
+                os.write(fd, line.encode("utf-8"))
+            finally:
+                os.close(fd)
+            return
         with open(_LOG, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+            fh.write(line)
     except OSError:
         pass
 

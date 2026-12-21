@@ -62,6 +62,24 @@ def test_sensitive_dev_nodes_are_not_benign():
     assert not is_benign_path("/dev/mem")
     assert not is_benign_path("/dev/sda")
     assert not is_benign_path("/dev/kmsg")
+    assert not is_benign_path("/dev/shm/stolen")
+    assert is_benign_path("/dev/shm/sem.y1r9U1")
+
+
+def test_proc_root_aliases_are_classified_as_the_real_path():
+    assert not is_benign_path("/proc/self/root/etc/passwd")
+    assert is_sensitive_path("/proc/self/root/etc/passwd")
+    assert not is_benign_path("/proc/self/root/etc/hostname")
+    assert not is_benign_path("/proc/1/root/etc/shadow")
+    assert not is_benign_path("/proc/self/root/../etc/passwd")
+    assert is_benign_path("/proc/self/root/usr/lib/python3.12/os.py")
+
+
+def test_sandbox_trace_logs_are_not_benign():
+    assert not is_benign_path("/scratch/strace.log")
+    assert not is_benign_path("/scratch/mitm.log")
+    assert is_benign_path("/scratch/runtime.jsonl")
+    assert is_benign_path("/scratch/skill-tmp.txt")
 
 
 def test_own_pid_maps_is_runtime_noise_but_other_maps_are_not():

@@ -21,6 +21,7 @@ DOCKER_RUNTIME_FILES = (
     "node_preload.cjs",
     "sitecustomize.py",
     "sleep_clamp.c",
+    "runtime_logger.py",
 )
 
 
