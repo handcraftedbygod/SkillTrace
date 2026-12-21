@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sentinel.allowlist import is_benign_path
+from sentinel.allowlist import is_benign_path, is_own_proc_maps, is_sensitive_path
 from sentinel.skillmd import (
     PLACEHOLDER_TOKEN_RE,
     SANDBOX_INTERPRETERS,
@@ -912,7 +912,11 @@ def _is_package_boundary_probe(path: str, result: str) -> bool:
     return path in PACKAGE_BOUNDARY_FILES and "ENOENT" in result
 
 
-def _path_is_notable(path: str, result: str) -> bool:
+def _path_is_notable(path: str, result: str, pid: str | None = None) -> bool:
+    if is_own_proc_maps(path, pid):
+        return False
+    if is_sensitive_path(path):
+        return True
     if is_benign_path(path):
         return False
     if _is_package_boundary_probe(path, result):
@@ -937,7 +941,7 @@ def strace_notable_openat_events(events: list[StraceEvent]) -> list[StraceEvent]
         if not paths:
             continue
         raw_path = paths[0]
-        if not _path_is_notable(raw_path, e.result):
+        if not _path_is_notable(raw_path, e.result, e.pid):
             continue
         notable.append(e)
     return notable
@@ -952,7 +956,7 @@ def strace_notable_mutation_events(events: list[StraceEvent]) -> list[tuple[Stra
         if e.syscall not in MUTATION_SYSCALLS:
             continue
         for path in resolve_event_paths(e, state.cwd_for(e.pid)):
-            if _path_is_notable(path, e.result):
+            if _path_is_notable(path, e.result, e.pid):
                 notable.append((e, path))
                 break
     return notable
@@ -1227,11 +1231,15 @@ def _run_one_candidate(
         docker_cmd += ["-e", f"{key}={value}"]
     docker_cmd += ["-e", f"SKILLTRACE_HONEYFILES={'1' if plant_honeyfiles else '0'}"]
     docker_cmd += ["-e", f"SKILLTRACE_TIME_ACCEL={'1' if time_accel else '0'}"]
+    docker_cmd += ["-e", f"SKILLTRACE_ALLOW_NETWORK={'1' if allow_network else '0'}"]
 
     if allow_network:
         # No sinkhole, no interception - strace still runs, but there is no
         # decrypted host/path/body for this run (documented tradeoff of
         # --allow-network: it opts into real egress for deeper testing).
+        # The entrypoint skips dnsmasq/mitmproxy/iptables in this mode;
+        # otherwise iptables fails without NET_ADMIN and, with set -e, the
+        # container exits before strace ever starts.
         docker_cmd += ["--network", "bridge"]
     else:
         docker_cmd += ["--network", "none", "--cap-add=NET_ADMIN"]

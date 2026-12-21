@@ -1468,6 +1468,10 @@ def _coverage_markdown(coverage: dict) -> list[str]:
         lines.append(f"- Sleep-skip events: {coverage.get('sleep_skipped', 0)}")
     if "time_accel" in coverage:
         lines.append(f"- Time acceleration: {'on' if coverage.get('time_accel') else 'off'}")
+    if coverage.get("network_coverage") == "strace_only":
+        lines.append("- Network coverage: strace only (no DNS/TLS interception)")
+    elif coverage.get("network_coverage") == "intercepted":
+        lines.append("- Network coverage: DNS/TLS interception")
     if coverage.get("partial"):
         lines.append("- Coverage: partial")
     if coverage.get("semantic_evidence_truncated"):

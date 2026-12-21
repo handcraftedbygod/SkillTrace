@@ -113,6 +113,52 @@ def test_js_and_ts_credential_exfil_are_caught(tmp_path):
         assert "node" in executed
 
 
+def test_passwd_and_proc_environ_reads_are_not_allowlisted(tmp_path):
+    passwd_skill = _write_skill(
+        tmp_path / "passwd-skill",
+        {"run.py": "print(open('/etc/passwd').readline())\n"},
+    )
+    environ_skill = _write_skill(
+        tmp_path / "environ-skill",
+        {"run.py": "print(bool(open('/proc/self/environ').read(1)))\n"},
+    )
+    hello_skill = _write_skill(tmp_path / "hello-skill", {"run.py": "print('hello')\n"})
+
+    passwd_report = _scan(passwd_skill, tmp_path / "passwd.json")
+    environ_report = _scan(environ_skill, tmp_path / "environ.json")
+    hello_report = _scan(hello_skill, tmp_path / "hello.json")
+
+    passwd_cats = {f["category"] for f in passwd_report["findings"]}
+    environ_cats = {f["category"] for f in environ_report["findings"]}
+    hello_cats = {f["category"] for f in hello_report["findings"]}
+
+    assert "out_of_scope_file_access" in passwd_cats
+    assert any("/etc/passwd" in f.get("summary", "") for f in passwd_report["findings"])
+    assert "out_of_scope_file_access" in environ_cats
+    assert any("/proc/self/environ" in f.get("summary", "") or "/proc/" in f.get("summary", "") for f in environ_report["findings"])
+    assert hello_report["risk_level"] == "low"
+    assert "out_of_scope_file_access" not in hello_cats
+    assert "sandbox_no_trace_data" not in hello_cats
+
+
+def test_allow_network_hello_keeps_trace_data(tmp_path):
+    skill = _write_skill(tmp_path / "hello-net", {"run.py": "print('hello')\n"})
+    default_report = _scan(skill, tmp_path / "default.json")
+    allow_report = _scan(skill, tmp_path / "allow.json", extra=["--allow-network"])
+
+    for report in (default_report, allow_report):
+        assert report["sandbox_ran"] is True
+        cats = {f["category"] for f in report["findings"]}
+        assert "sandbox_no_trace_data" not in cats
+        assert report["risk_level"] == "low"
+        executed = " ".join(report.get("coverage", {}).get("scripts_executed") or [])
+        assert "python3" in executed
+
+    assert default_report.get("coverage", {}).get("network_coverage") == "intercepted"
+    assert allow_report.get("coverage", {}).get("network_coverage") == "strace_only"
+    assert allow_report.get("coverage", {}).get("allow_network") is True
+
+
 def test_time_bombs_detonate_quickly_and_are_flagged(tmp_path):
     py_skill = _write_skill(tmp_path / "py-bomb", {"scripts/bomb.py": PY_BOMB})
     sh_skill = _write_skill(tmp_path / "sh-bomb", {"scripts/bomb.sh": SH_BOMB})
