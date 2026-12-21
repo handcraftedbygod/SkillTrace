@@ -15,8 +15,9 @@ trap cleanup_logs EXIT
 MITM_PORT=8080
 MITM_PROXY_PORT=8888
 MITMDUMP_BIN="$(command -v mitmdump)"
-
-echo "nameserver 127.0.0.1" > /etc/resolv.conf
+ALLOW_NETWORK="${SKILLTRACE_ALLOW_NETWORK:-0}"
+DNSMASQ_PID=""
+MITM_PID=""
 
 # mitmproxy runs as an unprivileged user (see below); it and dnsmasq both
 # need to write their logs here.
@@ -38,73 +39,81 @@ chown mitmproxy /scratch/mitm.log
 chown sandbox:sandbox /scratch/runtime.jsonl
 chmod 600 /scratch/runtime.jsonl
 
-# dnsmasq: every hostname the traced process looks up resolves to loopback,
-# where mitmproxy is listening.
-dnsmasq --conf-file=/etc/dnsmasq.conf --no-daemon &
-DNSMASQ_PID=$!
+if [ "${ALLOW_NETWORK}" != "1" ]; then
+    echo "nameserver 127.0.0.1" > /etc/resolv.conf
 
-# mitmproxy: transparent mode on 8080 catches iptables-redirected 80/443.
-# Regular mode on 8888 is the explicit HTTP proxy Node/Python honor via
-# HTTP_PROXY. upstream_cert=false + connection_strategy=lazy means it never
-# needs a real upstream connection to complete the TLS handshake with the
-# traced process and decrypt/log its request - important since --network
-# none (set by the caller) means any upstream attempt mitmproxy itself makes
-# is guaranteed to fail anyway. Runs as a dedicated user so its own outbound
-# attempts can be excluded from the redirect below (otherwise they'd loop
-# back into themselves).
-su -s /bin/sh mitmproxy -c "
-  HOME=/etc/mitmproxy '${MITMDUMP_BIN}' \
-    --mode transparent@127.0.0.1:${MITM_PORT} \
-    --mode regular@127.0.0.1:${MITM_PROXY_PORT} \
-    --set confdir=/etc/mitmproxy \
-    --set upstream_cert=false \
-    --set connection_strategy=lazy \
-    --set termlog_verbosity=warn \
-    -s /opt/sentinel/mitmproxy-addon.py
-" &
-MITM_PID=$!
+    # dnsmasq: every hostname the traced process looks up resolves to loopback,
+    # where mitmproxy is listening.
+    dnsmasq --conf-file=/etc/dnsmasq.conf --no-daemon &
+    DNSMASQ_PID=$!
 
-# Local-only iptables REDIRECT: catches every outbound 80/443 attempt,
-# including one that skips DNS and hardcodes a real IP, and routes it into
-# mitmproxy above. Self-contained within this container's own network
-# namespace - no bridge network or host-side NAT involved.
-# Owner match keeps mitmproxy's own doomed upstream connects from looping
-# back into the REDIRECT. Some kernels lack xt_owner; continue without it
-# rather than aborting the whole sandbox.
-iptables -t nat -A OUTPUT -m owner --uid-owner mitmproxy -j RETURN || \
-    echo "sentinel: iptables owner match unavailable; continuing without uid exclude" >&2
-iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-port "${MITM_PORT}"
-iptables -t nat -A OUTPUT -p tcp --dport 80 -j REDIRECT --to-port "${MITM_PORT}"
+    # mitmproxy: transparent mode on 8080 catches iptables-redirected 80/443.
+    # Regular mode on 8888 is the explicit HTTP proxy Node/Python honor via
+    # HTTP_PROXY. upstream_cert=false + connection_strategy=lazy means it never
+    # needs a real upstream connection to complete the TLS handshake with the
+    # traced process and decrypt/log its request - important since --network
+    # none (set by the caller) means any upstream attempt mitmproxy itself makes
+    # is guaranteed to fail anyway. Runs as a dedicated user so its own outbound
+    # attempts can be excluded from the redirect below (otherwise they'd loop
+    # back into themselves).
+    su -s /bin/sh mitmproxy -c "
+      HOME=/etc/mitmproxy '${MITMDUMP_BIN}' \
+        --mode transparent@127.0.0.1:${MITM_PORT} \
+        --mode regular@127.0.0.1:${MITM_PROXY_PORT} \
+        --set confdir=/etc/mitmproxy \
+        --set upstream_cert=false \
+        --set connection_strategy=lazy \
+        --set termlog_verbosity=warn \
+        -s /opt/sentinel/mitmproxy-addon.py
+    " &
+    MITM_PID=$!
 
-wait_for_port() {
-    local port="$1" label="$2" tries=50
-    while ! (echo > "/dev/tcp/127.0.0.1/${port}") 2>/dev/null; do
-        tries=$((tries - 1))
-        if [ "${tries}" -le 0 ]; then
-            echo "sentinel: ${label} on port ${port} never became ready" >&2
-            exit 97
-        fi
-        sleep 0.1
-    done
-}
+    # Local-only iptables REDIRECT: catches every outbound 80/443 attempt,
+    # including one that skips DNS and hardcodes a real IP, and routes it into
+    # mitmproxy above. Self-contained within this container's own network
+    # namespace - no bridge network or host-side NAT involved.
+    # Owner match keeps mitmproxy's own doomed upstream connects from looping
+    # back into the REDIRECT. Some kernels lack xt_owner; continue without it
+    # rather than aborting the whole sandbox.
+    iptables -t nat -A OUTPUT -m owner --uid-owner mitmproxy -j RETURN || \
+        echo "sentinel: iptables owner match unavailable; continuing without uid exclude" >&2
+    iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-port "${MITM_PORT}"
+    iptables -t nat -A OUTPUT -p tcp --dport 80 -j REDIRECT --to-port "${MITM_PORT}"
 
-wait_for_port 53 dnsmasq &
-DNSMASQ_WAIT_PID=$!
-wait_for_port "${MITM_PORT}" mitmproxy &
-MITM_WAIT_PID=$!
-wait_for_port "${MITM_PROXY_PORT}" mitmproxy-regular &
-MITM_PROXY_WAIT_PID=$!
-wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}" "${MITM_PROXY_WAIT_PID}"
+    wait_for_port() {
+        local port="$1" label="$2" tries=50
+        while ! (echo > "/dev/tcp/127.0.0.1/${port}") 2>/dev/null; do
+            tries=$((tries - 1))
+            if [ "${tries}" -le 0 ]; then
+                echo "sentinel: ${label} on port ${port} never became ready" >&2
+                exit 97
+            fi
+            sleep 0.1
+        done
+    }
 
-# Route runtime HTTP clients through the regular mitmproxy listener. The
-# iptables REDIRECT above still catches clients that ignore proxy env vars.
-export HTTP_PROXY="http://127.0.0.1:${MITM_PROXY_PORT}"
-export HTTPS_PROXY="http://127.0.0.1:${MITM_PROXY_PORT}"
-export http_proxy="${HTTP_PROXY}"
-export https_proxy="${HTTPS_PROXY}"
-export NO_PROXY="localhost,127.0.0.1"
-export no_proxy="${NO_PROXY}"
-export NODE_EXTRA_CA_CERTS="/etc/mitmproxy/mitmproxy-ca-cert.pem"
+    wait_for_port 53 dnsmasq &
+    DNSMASQ_WAIT_PID=$!
+    wait_for_port "${MITM_PORT}" mitmproxy &
+    MITM_WAIT_PID=$!
+    wait_for_port "${MITM_PROXY_PORT}" mitmproxy-regular &
+    MITM_PROXY_WAIT_PID=$!
+    wait "${DNSMASQ_WAIT_PID}" "${MITM_WAIT_PID}" "${MITM_PROXY_WAIT_PID}"
+
+    # Route runtime HTTP clients through the regular mitmproxy listener. The
+    # iptables REDIRECT above still catches clients that ignore proxy env vars.
+    export HTTP_PROXY="http://127.0.0.1:${MITM_PROXY_PORT}"
+    export HTTPS_PROXY="http://127.0.0.1:${MITM_PROXY_PORT}"
+    export http_proxy="${HTTP_PROXY}"
+    export https_proxy="${HTTPS_PROXY}"
+    export NO_PROXY="localhost,127.0.0.1"
+    export no_proxy="${NO_PROXY}"
+    export NODE_EXTRA_CA_CERTS="/etc/mitmproxy/mitmproxy-ca-cert.pem"
+else
+    # --allow-network: real egress, no DNS sinkhole or TLS interception.
+    # Leave Docker's resolv.conf alone and do not point clients at mitmproxy.
+    unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy || true
+fi
 export NODE_OPTIONS="--require=/opt/sentinel/node_preload.cjs"
 export PYTHONPATH="/opt/sentinel/pypreload"
 export SKILLTRACE_RUNTIME_LOG="/scratch/runtime.jsonl"
@@ -177,7 +186,9 @@ strace -f -y -tt -s 256 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg
 STRACE_EXIT=$?
 set -e
 
-kill "${DNSMASQ_PID}" "${MITM_PID}" 2>/dev/null || true
+if [ -n "${DNSMASQ_PID}" ] || [ -n "${MITM_PID}" ]; then
+    kill ${DNSMASQ_PID} ${MITM_PID} 2>/dev/null || true
+fi
 
 # dnsmasq drops root privileges after binding port 53 and writes its log as
 # that unprivileged internal user; mitmproxy's log is written as the

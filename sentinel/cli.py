@@ -902,6 +902,16 @@ def _run_scan(args: argparse.Namespace) -> int:
                     "node_scripts_executed": node_scripts_executed,
                     "sleep_skipped": sleep_skipped,
                     "time_accel": (not args.no_sandbox) and (not args.no_time_accel),
+                    "allow_network": bool(args.allow_network) and (not args.no_sandbox),
+                    "network_coverage": (
+                        "strace_only"
+                        if (not args.no_sandbox) and args.allow_network and sandbox_results is not None
+                        else (
+                            "intercepted"
+                            if (not args.no_sandbox) and sandbox_results is not None
+                            else "none"
+                        )
+                    ),
                     "usage_examples_considered": selection.usage_examples_considered,
                     "bundled_scripts_considered": selection.bundled_scripts_considered,
                     "partial": bool(

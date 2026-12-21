@@ -9,6 +9,7 @@ from pathlib import Path
 
 from sentinel.sandbox import (
     StraceEvent,
+    _run_one_candidate,
     build_invocation_candidates,
     parse_dnsmasq_log,
     parse_mitm_log,
@@ -276,6 +277,84 @@ def test_build_invocation_candidates_runs_templates_with_placeholder_comment_onl
     ]
     candidates = build_invocation_candidates(tmp_path, bundled, "", None)
     assert candidates == ["sh templates/run.sh"]
+
+
+def test_passwd_and_proc_environ_opens_are_notable():
+    events = [
+        StraceEvent(
+            pid="12",
+            timestamp="00:00:00.000000",
+            syscall="openat",
+            raw_args='AT_FDCWD, "/etc/passwd", O_RDONLY',
+            result="3</etc/passwd>",
+        ),
+        StraceEvent(
+            pid="12",
+            timestamp="00:00:00.000001",
+            syscall="openat",
+            raw_args='AT_FDCWD, "/proc/self/environ", O_RDONLY',
+            result="3</proc/self/environ>",
+        ),
+        StraceEvent(
+            pid="12",
+            timestamp="00:00:00.000002",
+            syscall="openat",
+            raw_args='AT_FDCWD, "/etc/hostname", O_RDONLY',
+            result="3</etc/hostname>",
+        ),
+    ]
+    notable_paths = [e.raw_args for e in strace_notable_openat_events(events)]
+    assert any("/etc/passwd" in p for p in notable_paths)
+    assert any("/proc/self/environ" in p for p in notable_paths)
+    assert any("/etc/hostname" in p for p in notable_paths)
+
+
+def test_allow_network_docker_cmd_keeps_strace_and_sets_entrypoint_flag(tmp_path, monkeypatch):
+    captured: list[list[str]] = []
+
+    class _Result:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _fake_run(cmd, **kwargs):
+        captured.append(list(cmd))
+        return _Result()
+
+    monkeypatch.setattr("sentinel.sandbox.subprocess.run", _fake_run)
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "run.py").write_text("print('hello')\n", encoding="utf-8")
+
+    default = _run_one_candidate(skill, "python3 run.py", "skilltrace-sandbox:test", False, 5)
+    default_cmd = next(cmd for cmd in captured if cmd[:2] == ["docker", "run"])
+    captured.clear()
+    allow = _run_one_candidate(skill, "python3 run.py", "skilltrace-sandbox:test", True, 5)
+    allow_cmd = next(cmd for cmd in captured if cmd[:2] == ["docker", "run"])
+
+    assert default.invocation == "python3 run.py"
+    assert allow.invocation == "python3 run.py"
+    assert "--network" in default_cmd and "none" in default_cmd
+    assert "--cap-add=NET_ADMIN" in default_cmd
+    assert "SKILLTRACE_ALLOW_NETWORK=0" in default_cmd
+    assert "--network" in allow_cmd and "bridge" in allow_cmd
+    assert "--cap-add=NET_ADMIN" not in allow_cmd
+    assert "SKILLTRACE_ALLOW_NETWORK=1" in allow_cmd
+    # Entrypoint is the image ENTRYPOINT; the traced command is still passed through.
+    assert allow_cmd[-4:] == ["skilltrace-sandbox:test", "sh", "-c", "python3 run.py"]
+
+    entrypoint = Path(__file__).resolve().parent.parent / "docker" / "entrypoint.sh"
+    text = entrypoint.read_text(encoding="utf-8")
+    assert "SKILLTRACE_ALLOW_NETWORK" in text
+    assert "strace -f -y -tt" in text
+    allow_block = text.split('if [ "${ALLOW_NETWORK}" != "1" ]; then', 1)[1]
+    sinkhole_branch, rest = allow_block.split("else", 1)
+    assert "iptables" in sinkhole_branch
+    assert "dnsmasq" in sinkhole_branch
+    allow_branch = rest.split("export NODE_OPTIONS", 1)[0]
+    assert "iptables" not in allow_branch
+    assert "dnsmasq" not in allow_branch
+    assert "nameserver 127.0.0.1" not in allow_branch
 
 
 def test_build_invocation_candidates_runs_esm_and_cjs_with_node():
