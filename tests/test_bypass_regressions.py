@@ -286,6 +286,9 @@ def test_entrypoint_trace_filter_covers_execveat_chdir_and_chmod():
         "memfd_create",
         "sendmmsg",
         "io_uring_setup",
+        "creat",
+        "newfstatat",
+        "statx",
     ):
         assert syscall in STRACE_TRACE_SYSCALLS
 

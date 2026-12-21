@@ -360,7 +360,7 @@ def _skill_unreadable(result: SandboxRunResult) -> bool:
     if result.exit_code == 96:
         return True
     return any(
-        e.syscall in {"open", "openat", "openat2"}
+        e.syscall in {"open", "openat", "openat2", "creat"}
         and ("EACCES" in e.result or "EPERM" in e.result)
         and '"/skill' in e.raw_args
         for e in result.strace_events

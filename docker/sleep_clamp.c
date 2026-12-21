@@ -6,9 +6,11 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,6 +26,25 @@ static void log_skip(const char *api, double requested) {
     const char *path = getenv("SKILLTRACE_RUNTIME_LOG");
     if (path == NULL || path[0] == '\0') {
         path = "/scratch/runtime.jsonl";
+    }
+    /* fopen(..., "a") uses O_CREAT, which fs.protected_fifos rejects for a
+     * root-owned FIFO in sticky /scratch. */
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISFIFO(st.st_mode)) {
+        int fd = open(path, O_WRONLY);
+        if (fd < 0) {
+            return;
+        }
+        dprintf(
+            fd,
+            "{\"kind\":\"sleep_skipped\",\"runtime\":\"native\",\"api\":\"%s\","
+            "\"requested_s\":%.3f,\"clamped_s\":%.3f}\n",
+            api,
+            requested,
+            CLAMP_S
+        );
+        close(fd);
+        return;
     }
     FILE *fh = fopen(path, "a");
     if (!fh) {

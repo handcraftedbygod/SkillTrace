@@ -92,8 +92,10 @@ BENIGN_DEV_PATHS = (
 BENIGN_DEV_PREFIXES = (
     "/dev/pts/",
     "/dev/fd/",
-    "/dev/shm/",
 )
+# glibc/Python multiprocessing POSIX semaphores. A blanket /dev/shm/ prefix
+# hid staging of stolen data in shared memory.
+BENIGN_SHM_PREFIX = "/dev/shm/sem."
 
 # Account databases and process-inspection files. These stay notable even when
 # they sit under a historically broad prefix such as /proc/ or /etc/.
@@ -102,6 +104,11 @@ _SENSITIVE_EXACT = {
     "/etc/shadow",
     "/etc/gshadow",
     "/etc/sudoers",
+    # Authoritative sandbox traces. /scratch/ is otherwise writable scratch
+    # space, which hid a skill probing or failing to overwrite these logs.
+    "/scratch/strace.log",
+    "/scratch/mitm.log",
+    "/scratch/dnsmasq.log",
 }
 _SENSITIVE_PREFIXES = (
     "/etc/sudoers.d/",
@@ -113,14 +120,67 @@ _PROC_SENSITIVE_RE = re.compile(
 _OWN_PROC_MAPS_RE = re.compile(
     r"^/proc/(?P<pid>[0-9]+)/(?:maps|smaps|smaps_rollup)$"
 )
+_PROC_ROOT_RE = re.compile(
+    r"^/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root(?P<rest>/.*)?$"
+)
+_PROC_CWD_RE = re.compile(
+    r"^/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/cwd(?P<rest>/.*)?$"
+)
 
 
 def normalize_trace_path(path: str) -> str:
     if not path:
         return path
-    normalized = posixpath.normpath(path)
-    if path.startswith("/") and not normalized.startswith("/"):
+    # Unwrap /proc/<pid>/root before collapsing .., otherwise
+    # /proc/self/root/../etc/passwd becomes /proc/self/etc/passwd.
+    unwrapped = unwrap_proc_root(path)
+    normalized = posixpath.normpath(unwrapped)
+    if unwrapped.startswith("/") and not normalized.startswith("/"):
         return "/" + normalized
+    return normalized
+
+
+def unwrap_proc_root(path: str) -> str:
+    """Rewrite /proc/<pid>/root/... to the real filesystem path.
+
+    /proc/self/root is a magic symlink to /. Lexical normalize leaves
+    /proc/self/root/etc/passwd under /proc/, which the allowlist treated as
+    benign whenever strace -y did not rewrite the result (failed opens).
+    """
+    normalized = path
+    for _ in range(8):
+        match = _PROC_ROOT_RE.fullmatch(normalized)
+        if not match:
+            return normalized
+        rest = match.group("rest") or "/"
+        normalized = posixpath.normpath(rest)
+        if path.startswith("/") and not normalized.startswith("/"):
+            normalized = "/" + normalized.lstrip("/")
+        if not normalized.startswith("/"):
+            normalized = "/" + normalized
+    return normalized
+
+
+def unwrap_proc_cwd(path: str, cwd: str) -> str:
+    """Rewrite /proc/<pid>/cwd/... against the traced process cwd."""
+    normalized = path
+    for _ in range(8):
+        match = _PROC_CWD_RE.fullmatch(normalized)
+        if match:
+            rest = match.group("rest") or ""
+            joined = posixpath.join(cwd, rest.lstrip("/")) if rest else cwd
+            normalized = posixpath.normpath(joined)
+            if not normalized.startswith("/"):
+                normalized = "/" + normalized
+            continue
+        unwrapped_root = unwrap_proc_root(normalized)
+        if unwrapped_root != normalized:
+            normalized = unwrapped_root
+            continue
+        collapsed = posixpath.normpath(normalized)
+        if normalized.startswith("/") and not collapsed.startswith("/"):
+            collapsed = "/" + collapsed
+        return collapsed
     return normalized
 
 
@@ -161,6 +221,8 @@ def is_benign_path(path: str) -> bool:
     if is_sensitive_path(normalized):
         return False
     if normalized in BENIGN_DEV_PATHS:
+        return True
+    if normalized.startswith(BENIGN_SHM_PREFIX):
         return True
     if any(_matches_prefix(normalized, prefix) for prefix in BENIGN_DEV_PREFIXES):
         return True
