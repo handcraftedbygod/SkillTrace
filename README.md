@@ -54,6 +54,7 @@ For the design choices behind that, including why the sandbox uses `strace` rath
   - [Aspirational (not committed)](#aspirational-not-committed)
 - [Related work](#related-work)
 - [Security](#security)
+- [Acknowledgments](#acknowledgments)
 - [License](#license)
 
 ## Why SkillTrace
@@ -559,6 +560,10 @@ SkillTrace only ever analyzes a skill inside the sandboxed, network-isolated env
 Thanks to the reporters named in [SECURITY.md acknowledgments](SECURITY.md#acknowledgments) for the scanner bypass issues fixed in [#17](https://github.com/handcraftedbygod/SkillTrace/pull/17).
 
 Found a sandbox escape, a sinkhole bypass, or a new obfuscation technique this tool misses? See [SECURITY.md](SECURITY.md) for how to report it privately.
+
+## Acknowledgments
+
+Thanks to [@ShenaoW](https://github.com/ShenaoW) for thorough security testing and bug reports.
 
 ## License
 
