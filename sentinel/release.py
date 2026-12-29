@@ -54,7 +54,7 @@ def check_tag_matches_package(tag: str, *, pyproject: Path | None = None) -> str
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check that a release tag matches the package version")
-    parser.add_argument("tag", help="Git tag, for example v0.1.1")
+    parser.add_argument("tag", help="Git tag, for example v0.2.0")
     parser.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
     args = parser.parse_args(argv)
     try:

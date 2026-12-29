@@ -189,7 +189,7 @@ def _inspect_stdio(
                 {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "skilltrace", "version": "0.1.1"},
+                    "clientInfo": {"name": "skilltrace", "version": "0.2.0"},
                 },
                 1,
             ),
@@ -296,7 +296,7 @@ def _inspect_http(
             {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "skilltrace", "version": "0.1.1"},
+                "clientInfo": {"name": "skilltrace", "version": "0.2.0"},
             },
             1,
         ),

@@ -21,16 +21,16 @@ def test_normalize_release_tag_strips_v_prefix_and_ref():
 
 
 def test_versions_match_accepts_v_prefixed_tag():
-    assert versions_match("v0.1.1", "0.1.1")
-    assert not versions_match("v0.1.2", "0.1.1")
+    assert versions_match("v0.2.0", "0.2.0")
+    assert not versions_match("v0.2.1", "0.2.0")
 
 
 def test_read_pyproject_version_matches_repo():
-    assert read_pyproject_version(ROOT / "pyproject.toml") == "0.1.1"
+    assert read_pyproject_version(ROOT / "pyproject.toml") == "0.2.0"
 
 
 def test_check_tag_matches_package_accepts_current_version():
-    assert check_tag_matches_package("v0.1.1", pyproject=ROOT / "pyproject.toml") == "0.1.1"
+    assert check_tag_matches_package("v0.2.0", pyproject=ROOT / "pyproject.toml") == "0.2.0"
 
 
 def test_check_tag_matches_package_rejects_mismatch():

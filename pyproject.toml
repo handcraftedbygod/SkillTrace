@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skilltrace"
-version = "0.1.1"
+version = "0.2.0"
 description = "Checks agent skills for Claude, Cursor, Codex, and Grok by running them and reporting what they actually do."
 readme = "README.md"
 license = { file = "LICENSE" }
