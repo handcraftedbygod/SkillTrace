@@ -1,5 +1,5 @@
 name: "SkillTrace scan"
-description: "Behaviorally scan agent skills (Claude, Cursor, Codex, Grok), upload SARIF to GitHub code scanning, and optionally leave a sticky pull-request comment."
+description: "Behaviorally scan AI agent skills, upload SARIF to GitHub code scanning, and comment on pull requests."
 branding:
   icon: "shield"
   color: "purple"
