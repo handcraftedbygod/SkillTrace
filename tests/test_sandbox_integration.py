@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,9 @@ def _docker_ready() -> bool:
         ensure_docker_available()
     except DockerUnavailableError:
         return False
-    return True
+    # Windows CI runners only offer Windows containers; the sandbox image is Linux.
+    os_type = subprocess.run(["docker", "info", "--format", "{{.OSType}}"], capture_output=True, text=True)
+    return os_type.stdout.strip() == "linux"
 
 
 pytestmark = pytest.mark.skipif(not _docker_ready(), reason="Docker is required for sandbox integration tests")

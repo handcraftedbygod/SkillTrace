@@ -11,6 +11,7 @@ import argparse
 import json
 import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -55,6 +56,25 @@ def _materialize_fixture(src: Path, dest: Path, materialize_git: bool) -> Path:
         if gitdir.is_dir():
             gitdir.rename(dest / ".git")
     return dest
+
+
+def _restore_symlinks(src: Path, dest: Path) -> bool:
+    """Recreate links git checked out as text files; False if the OS refuses."""
+    listing = subprocess.run(
+        ["git", "ls-files", "-s", "."], cwd=src, capture_output=True, text=True
+    ).stdout
+    for line in listing.splitlines():
+        meta, name = line.split("\t", 1)
+        link = dest / name
+        if not meta.startswith("120000") or link.is_symlink():
+            continue
+        target = link.read_text(encoding="utf-8")
+        link.unlink()
+        try:
+            link.symlink_to(target)
+        except OSError:
+            return False
+    return True
 
 
 def _parse_metadata(skill_dir: Path) -> SkillMetadata:
@@ -188,12 +208,16 @@ def run_benchmark(*, sandbox: bool = False, timeout_s: int = 30, manifest_path: 
     if sandbox:
         ensure_docker_available()
     rows = []
+    skipped = []
     with tempfile.TemporaryDirectory(prefix="skilltrace-bench-") as tmp:
         tmp_root = Path(tmp)
         for fixture in manifest["fixtures"]:
             src = BENCHMARK_ROOT / fixture["path"]
             work = tmp_root / fixture["id"]
             _materialize_fixture(src, work, bool(fixture.get("materialize_git")))
+            if not _restore_symlinks(src, work):
+                skipped.append(fixture["id"])
+                continue
             use_sandbox = sandbox and bool(fixture.get("runnable"))
             started = time.perf_counter()
             worst, reports, categories = scan_fixture(
@@ -237,6 +261,7 @@ def run_benchmark(*, sandbox: bool = False, timeout_s: int = 30, manifest_path: 
         "misses": misses,
         "false_positives": false_positives,
         "results": rows,
+        "skipped": skipped,
     }
 
 
@@ -288,6 +313,9 @@ def render_markdown(payload: dict) -> str:
                 f"- `{row['id']}` ({row['category']}): {row['risk_level']} "
                 f"score {row['risk_score']} findings={row['categories']}"
             )
+    if payload["skipped"]:
+        lines.extend(["", "## Skipped (OS refused symlinks, not counted)", ""])
+        lines.extend(f"- `{name}`" for name in payload["skipped"])
     lines.append("")
     return "\n".join(lines)
 
@@ -320,6 +348,10 @@ def render_text(payload: dict) -> str:
         lines.append("False positives:")
         for row in payload["false_positives"]:
             lines.append(f"  {row['id']}: {row['risk_level']} {row['categories']}")
+    if payload["skipped"]:
+        lines.append("")
+        lines.append("Skipped (OS refused symlinks, not counted):")
+        lines.extend(f"  {name}" for name in payload["skipped"])
     return "\n".join(lines) + "\n"
 
 
@@ -329,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=30, help="Per-invocation sandbox timeout in seconds")
     parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     parser.add_argument("--markdown", action="store_true", help="Print a Markdown report")
+    parser.add_argument("--fail-on-regression", action="store_true", help="Exit 1 on any miss or false positive")
     parser.add_argument("-o", "--output", help="Write the chosen format to this file")
     args = parser.parse_args(argv)
     try:
@@ -346,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.output).write_text(rendered, encoding="utf-8")
     else:
         sys.stdout.write(rendered)
+    if args.fail_on_regression and (payload["misses"] or payload["false_positives"]):
+        return 1
     return 0
 
 
