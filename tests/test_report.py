@@ -471,8 +471,70 @@ def test_risk_guidance_names_flagged_categories_and_gives_a_verdict():
     assert "do not use this skill" in guidance
 
 
-def test_risk_guidance_clean_report_says_safe_to_use():
-    assert "safe to use" in risk_guidance(_clean_report())
+def _unflagged(sandbox_ran=False, coverage=None, invocations=(), findings=()):
+    return Report(
+        skill_path="/tmp/s",
+        skill_name="s",
+        skill_description=None,
+        findings=list(findings),
+        risk_score=3 if findings else 0,
+        risk_level=Severity.MEDIUM if findings else Severity.LOW,
+        invocations=list(invocations),
+        sandbox_ran=sandbox_ran,
+        coverage={"skills_parsed": 1, "bundled_scripts_considered": 0, **(coverage or {})},
+    )
+
+
+def test_risk_guidance_static_with_scripts_says_they_were_not_run():
+    report = _unflagged(coverage={"bundled_scripts_considered": 1}, invocations=["python3 scripts/check.py"])
+    guidance = risk_guidance(report)
+    assert "1 script was not run" in guidance
+    assert "without --static" in guidance
+    assert "safe" not in guidance
+    for output in (render_markdown(report), render_html(report)):
+        assert "Would run in the sandbox (not run)" in output
+        assert "Invocations attempted" not in output
+        assert "Nothing was run in the sandbox (skills parsed: 1)" in output
+        assert "Scripts executed" not in output
+
+
+def test_risk_guidance_static_prose_only():
+    guidance = risk_guidance(_unflagged())
+    assert "no scripts to run" in guidance
+    assert "pattern rules" in guidance
+    assert "safe" not in guidance
+
+
+def test_risk_guidance_clean_sandboxed_run_says_what_ran():
+    report = _unflagged(sandbox_ran=True, coverage={"scripts_executed": ["python3 a.py"]}, invocations=["python3 a.py"])
+    guidance = risk_guidance(report)
+    assert guidance.startswith("Ran 1 command in the sandbox")
+    assert "safe" not in guidance
+    output = render_markdown(report)
+    assert "**Invocations attempted:**" in output
+    assert "- Scripts executed: 1" in output
+
+
+def test_risk_guidance_states_partial_coverage():
+    coverage = {"partial": True, "scripts_truncated": [{"candidate": "python3 b.py"}]}
+    report = _unflagged(sandbox_ran=True, coverage=coverage)
+    assert "Coverage was partial: 1 command over the run limit" in risk_guidance(report)
+    assert "scripts truncated: 1" in render_markdown(_unflagged(coverage=coverage))
+
+
+def test_risk_guidance_diagnostic_only_static_mentions_unrun_scripts():
+    finding = Finding(category="no_skill_md", severity=Severity.MEDIUM, summary="x")
+    guidance = risk_guidance(_unflagged(coverage={"bundled_scripts_considered": 2}, findings=[finding]))
+    assert "2 scripts were not run" in guidance
+    assert "no SKILL.md was found" in guidance
+    assert "safe" not in guidance
+
+
+def test_collection_guidance_counts_unrun_scripts_across_skills():
+    reports = [_unflagged(), _unflagged(coverage={"bundled_scripts_considered": 2})]
+    output = render_markdown_multi(reports)
+    assert "across 2 skills" in output
+    assert "(2 scripts not run)" in output
 
 
 def test_risk_guidance_diagnostic_only_report_does_not_read_as_a_finding():
@@ -496,14 +558,14 @@ def test_risk_guidance_diagnostic_only_report_does_not_read_as_a_finding():
     )
     guidance = risk_guidance(report)
     assert "Flagged for" not in guidance
-    assert "No malicious behavior found" in guidance
+    assert "nothing was run" in guidance
     # Must read as confident, not as the tool hedging on its own result.
     assert "incomplete" not in guidance
     # sandbox_not_attempted only ever fires on a full (non-static) scan where
     # the sandbox was attempted but had nothing invocable to run - must not
     # claim the scan was --static, which would be false.
-    assert "static" not in guidance.lower()
-    assert "no bundled script" in guidance
+    assert "--static" not in guidance
+    assert "worth a human look" in guidance.lower()
     assert "treat this" not in guidance.lower()
 
 

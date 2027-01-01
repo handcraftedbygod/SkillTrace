@@ -4,6 +4,7 @@ markup=False guard against skill-content that looks like Rich markup."""
 import io
 from time import monotonic
 
+import pytest
 from rich.console import Console
 
 from sentinel.console import (
@@ -20,6 +21,12 @@ from sentinel.console import (
 )
 from sentinel.findings import Confidence, Finding, Severity
 from sentinel.report import Report, risk_guidance
+
+
+@pytest.fixture(autouse=True)
+def _color_env(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("TERM", raising=False)
 
 
 def _console(*, no_color=False):
@@ -387,3 +394,13 @@ def test_reports_generated_links_are_clickable_and_guide_the_user():
     assert "Click a path below to open it" in out
     assert "\x1b]8;" in out
     assert "a.html" in out
+
+
+def test_report_labels_commands_by_whether_the_sandbox_ran():
+    console, buf = _console(no_color=True)
+    report = _report("x")
+    print_report(console, report)
+    assert "Would run in the sandbox (not run):" in buf.getvalue()
+    report.sandbox_ran = True
+    print_report(console, report)
+    assert "Invocations attempted:" in buf.getvalue()

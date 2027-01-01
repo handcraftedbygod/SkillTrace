@@ -146,6 +146,13 @@ def render_pr_comment(reports: list[dict], *, compare_to: str | None = None) -> 
             ]
         )
 
+    not_run = sum(1 for report in reports if not report.get("sandbox_ran"))
+    partial = sum(1 for report in reports if (report.get("coverage") or {}).get("partial"))
+    if not_run:
+        lines.extend([f"Nothing was run in the sandbox for {not_run} of {len(reports)} skill(s).", ""])
+    if partial:
+        lines.extend([f"Coverage was partial for {partial} of {len(reports)} skill(s).", ""])
+
     top = _top_findings(reports, compared=compared)
     if not top:
         lines.append("No findings to highlight.")
