@@ -72,6 +72,39 @@ def test_unbalanced_quote_still_finds_the_named_script(tmp_path):
     assert selection.candidates == ["node run.js"]
 
 
+def test_one_broken_skill_does_not_end_the_scan(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    _skill(root / "a", 'name: a\nallowed-tools: "*"')
+    _skill(root / "b", "name: b")
+    real = sentinel.cli.select_invocation_candidates
+
+    def _boom(skill_dir, *args):
+        if skill_dir.name == "a":
+            raise RuntimeError("boom")
+        return real(skill_dir, *args)
+
+    monkeypatch.setattr(sentinel.cli, "select_invocation_candidates", _boom)
+    run = run_scan_collecting(str(root), fail_on="critical")
+    first, second = run.reports
+    # what was found before the failure stays in the report
+    assert {"analyzer_error", "frontmatter_broad_tool_grant"} <= set(_categories(first))
+    assert first.risk_level.value == "high"
+    assert "analyzer_error" not in _categories(second)
+    assert run.exit_code == 1
+
+
+def test_interrupt_and_sentinel_errors_are_not_swallowed(tmp_path, monkeypatch):
+    skill = _skill(tmp_path / "skill")
+    for error in (KeyboardInterrupt, sandbox.SentinelError):
+
+        def _boom(*args, _error=error):
+            raise _error("stop")
+
+        monkeypatch.setattr(sentinel.cli, "select_invocation_candidates", _boom)
+        with pytest.raises(error):
+            run_scan_collecting(str(skill))
+
+
 def test_windows_scripts_are_reported_as_unsupported(tmp_path):
     skill = _skill(tmp_path / "skill")
     for name in ("a.ps1", "b.BAT", "c.cmd"):
