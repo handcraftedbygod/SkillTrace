@@ -7,6 +7,7 @@ bare repository through the test-only file:// allow flag.
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import tempfile
@@ -190,7 +191,7 @@ def test_looks_like_remote_target():
 def test_git_safety_args_include_hardening_flags():
     args = git_safety_args(allow_file=False)
     joined = " ".join(args)
-    assert "core.hooksPath=/dev/null" in joined
+    assert f"core.hooksPath={os.devnull}" in joined
     assert "core.fsmonitor=false" in joined
     assert "core.symlinks=false" in joined
     assert "filter.lfs.smudge=" in joined
@@ -231,7 +232,7 @@ def test_clone_invocation_uses_hardening_and_double_dash(monkeypatch, tmp_path):
     assert cmd[dash + 1] == "https://github.com/owner/repo.git"
     assert cmd[dash + 2] == str(tmp_path / "skill-source")
     joined = " ".join(cmd)
-    assert "core.hooksPath=/dev/null" in joined
+    assert f"core.hooksPath={os.devnull}" in joined
     assert "core.fsmonitor=false" in joined
     assert "core.symlinks=false" in joined
     assert "filter.lfs.required=false" in joined
