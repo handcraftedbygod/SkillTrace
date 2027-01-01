@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -503,6 +504,23 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
     )
 
 
+# When set, the tree scanners see only these files (the unit for files outside skill folders).
+ONLY_FILES: ContextVar[frozenset[str] | None] = ContextVar("only_files", default=None)
+
+
+def walk_tree(root: Path):
+    """os.walk, limited to ONLY_FILES when it is set."""
+    only = ONLY_FILES.get()
+    if only is None:
+        yield from os.walk(root)
+        return
+    parents = {str(parent) for path in only for parent in Path(path).parents}
+    for dirpath, dirnames, filenames in os.walk(root):
+        join = lambda name: os.path.normpath(os.path.join(dirpath, name))
+        dirnames[:] = [d for d in dirnames if join(d) in parents or join(d) in only]
+        yield dirpath, dirnames, [f for f in filenames if join(f) in only]
+
+
 def _mentions(text: str, relative: str) -> bool:
     # A bare "tests" would match ordinary prose, so a top-level folder needs the file name too.
     needle = relative if "/" in relative else f"{relative}/SKILL.md"
@@ -632,7 +650,10 @@ def discover_bundled_files(
     hidden-executable check untouched.
     """
     results: list[BundledFile] = []
+    only = ONLY_FILES.get()
     for path in sorted(skill_dir.rglob("*")):
+        if only is not None and str(path) not in only:
+            continue
         # A symlink whose target escapes the skill dir is never scanned or run:
         # following it on the host would read a file outside the skill (a
         # `notes.md -> ~/.aws/credentials` in an untrusted repo). An in-tree

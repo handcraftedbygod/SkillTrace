@@ -5,6 +5,7 @@ that is not valid JSON.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -102,7 +103,9 @@ def _collection(root):
 def test_clean_collection_gets_no_extra_report(tmp_path, elsewhere):
     run = run_scan_collecting(str(_collection(tmp_path / "repo")))
     assert [r.skill_name for r in run.reports] == ["one"]
-    assert _categories(run) == []
+    # the CI workflow is not read, and the note says so
+    assert _categories(run) == ["skill_folders_not_scanned"]
+    assert ".github/workflows/ci.yml" in run.reports[0].findings[0].summary
 
 
 def test_files_outside_skill_folders_are_scanned_once(tmp_path, elsewhere):
@@ -111,7 +114,7 @@ def test_files_outside_skill_folders_are_scanned_once(tmp_path, elsewhere):
     run = run_scan_collecting(str(root))
     assert len(run.reports) == 2
     assert run.reports[1].skill_name == "repo (files outside skill folders)"
-    assert _categories(run) == ["mcp_suspicious_launcher"]
+    assert [f.category for f in run.reports[1].findings] == ["mcp_suspicious_launcher"]
 
 
 def test_own_saved_reports_are_not_scanned_in_the_working_directory(tmp_path, monkeypatch):
@@ -122,8 +125,32 @@ def test_own_saved_reports_are_not_scanned_in_the_working_directory(tmp_path, mo
     (reports / "mcp.json").write_text("{not json", encoding="utf-8")
     monkeypatch.chdir(root)
     run = run_scan_collecting(".")
-    assert _categories(run) == ["mcp_suspicious_launcher"]
+    assert [f.category for f in run.reports[1].findings] == ["mcp_suspicious_launcher"]
     assert run.reports[1].findings[0].source.endswith("mcp.json")
+
+
+TYPO = "# pip install reqeusts\n"
+
+
+def test_outside_unit_reads_top_level_named_and_config_files_only(tmp_path, elsewhere):
+    root = tmp_path / "repo"
+    _skill(root / "skills" / "one", body="Uses ../../shared/helper.sh first.", tools="Read")
+    read = ["install.sh", "tools/named.sh", "shared/helper.sh", ".vscode/setup.sh"]
+    unread = ["src/app.sh", "docs/guide.sh", "tests/check.sh", "build/out.sh"]
+    for name in read + unread:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(TYPO, encoding="utf-8")
+    (root / "README.md").write_text("Run `./tools/named.sh`.\n", encoding="utf-8")
+    run = run_scan_collecting(str(root))
+    flagged = {
+        Path(f.source).relative_to(root).as_posix()
+        for f in run.reports[1].findings
+        if f.category == "dependency_typosquat"
+    }
+    assert flagged == set(read)
+    note = next(f for f in run.reports[0].findings if f.category == "skill_folders_not_scanned")
+    assert note.severity.value == "low"
+    assert f"{len(unread)} file(s) outside skill folders not read" in note.summary
 
 
 def test_archive_finding_inside_a_skill_is_not_repeated(tmp_path, elsewhere):

@@ -36,6 +36,7 @@ from sentinel.skillmd import (
     normalize_allowed_tools,
     normalize_paths,
     parse_skill_md,
+    walk_tree,
 )
 
 BASE64_BLOB_RE = re.compile(rb"[A-Za-z0-9+/]{%d,}={0,2}" % 200)
@@ -456,7 +457,7 @@ def scan_for_hook_configs(skill_dir: Path) -> list[Finding]:
     paths too - a real sample puts this in `.claude/settings.json`, which
     discover_bundled_files deliberately doesn't surface (see HOOK_EVENT_NAMES)."""
     findings: list[Finding] = []
-    for root, _dirnames, filenames in os.walk(skill_dir):
+    for root, _dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for filename in filenames:
             path = root_path / filename
@@ -541,7 +542,7 @@ def scan_for_symlink_escapes(skill_dir: Path) -> list[Finding]:
     so those checks deliberately skip escaping symlinks and this is where they
     surface instead."""
     findings: list[Finding] = []
-    for root, dirnames, filenames in os.walk(skill_dir):
+    for root, dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for name in list(dirnames) + filenames:
             path = root_path / name
@@ -575,7 +576,7 @@ def scan_for_hidden_executable_content(skill_dir: Path) -> list[Finding]:
     """
     findings: list[Finding] = []
 
-    for root, dirnames, filenames in os.walk(skill_dir):
+    for root, dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for filename in filenames:
             file_path = root_path / filename
@@ -2014,7 +2015,7 @@ def scan_for_repo_supply_chain(skill_dir: Path) -> list[Finding]:
     still visible here. Symlinks that leave the skill are not read.
     """
     findings: list[Finding] = []
-    for root, dirnames, filenames in os.walk(skill_dir):
+    for root, dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         if root_path.name == ".git":
             dirnames[:] = [name for name in dirnames if name in {"hooks"}]
@@ -2056,7 +2057,7 @@ def scan_for_repo_supply_chain(skill_dir: Path) -> list[Finding]:
 
 def scan_for_coverage_gaps(skill_dir: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for root, dirnames, filenames in os.walk(skill_dir):
+    for root, dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         if root_path.name == ".git":
             dirnames[:] = [name for name in dirnames if name == "hooks"]
