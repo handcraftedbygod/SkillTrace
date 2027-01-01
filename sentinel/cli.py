@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import tempfile
 import time
@@ -33,8 +34,9 @@ from sentinel.console import (
     print_warning,
     print_welcome,
 )
+from sentinel.fileio import read_text_bounded
 from sentinel.findings import Confidence, Finding, Severity
-from sentinel.heuristics import run_heuristics, scan_for_hook_configs
+from sentinel.heuristics import HOOK_CONFIG_FILENAMES, run_heuristics
 from sentinel.report import (
     build_report,
     compare_to_prior,
@@ -70,7 +72,6 @@ from sentinel.sandbox import (
     select_invocation_candidates,
 )
 from sentinel.correlation import apply_correlation
-from sentinel.mcp import scan_for_mcp_configs
 from sentinel.mcp_inspect import inspect_skill_mcp
 from sentinel.osv import check_skill_osv
 from sentinel.policy import (
@@ -92,12 +93,15 @@ from sentinel.semantic_review import (
     review_skill_instructions,
 )
 from sentinel.skillmd import (
+    ONLY_FILES,
+    TEST_SCAFFOLDING_DIR_NAMES,
     SkillMdNotFoundError,
     SkillMdParseError,
     SkillMetadata,
     discover_bundled_files,
     discover_skill_directories,
     is_rule_directory,
+    linked_skill_directories,
     parse_rule_directory,
     parse_skill_md,
     skill_metadata_from_unparsed_frontmatter,
@@ -560,6 +564,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             if header:
                 stderr_console.print(header, style="dim")
 
+        ignored_configs: list[Path] = []
         try:
             explicit = getattr(args, "config", None) or getattr(args, "policy", None)
             config_path = discover_config_path(
@@ -569,6 +574,8 @@ def _run_scan(args: argparse.Namespace) -> int:
                 target_root=source_dir,
                 cwd=Path.cwd(),
                 clone_root=clone_root,
+                trust_target=getattr(args, "trust_target_config", True),
+                ignored=ignored_configs,
             )
             if config_path is not None:
                 if getattr(args, "policy", None) and not getattr(args, "config", None):
@@ -586,8 +593,14 @@ def _run_scan(args: argparse.Namespace) -> int:
         # Some are collections - one repo bundling many skills, each in its own
         # subdirectory, with no root SKILL.md at all - see
         # skillmd.discover_skill_directories.
-        skill_dirs = discover_skill_directories(source_dir)
+        skipped_dirs: list[Path] = []
+        skill_dirs = discover_skill_directories(source_dir, skipped=skipped_dirs)
+        linked_dirs = linked_skill_directories(source_dir, skill_dirs)
+        all_skill_dirs = list(skill_dirs)
         if ignore_paths:
+            linked_dirs = [
+                d for d in linked_dirs if not path_is_ignored(d, ignore_paths, ignore_roots)
+            ]
             skill_dirs = [
                 skill_dir
                 for skill_dir in skill_dirs
@@ -599,10 +612,19 @@ def _run_scan(args: argparse.Namespace) -> int:
         # that's exactly the shape of "point SkillTrace at some repo to see if
         # it's safe to install" triage.
         raw_directory_scan = not skill_dirs
+        ignored_file_count = (
+            _count_ignored_files(
+                source_dir, all_skill_dirs, skill_dirs, ignore_paths, ignore_roots
+            )
+            if ignore_paths
+            else 0
+        )
         if raw_directory_scan:
             skill_dirs = [source_dir]
 
         reports = []
+        outside_report = None
+        unread_files: list[str] = []
         had_parse_error = False
         total = len(skill_dirs)
         total_files_scanned = 0
@@ -655,334 +677,347 @@ def _run_scan(args: argparse.Namespace) -> int:
         )
         with progress_cm as progress:
             for idx, skill_dir in enumerate(skill_dirs, start=1):
-                parse_error = None
-                if raw_directory_scan:
-                    metadata = SkillMetadata(
-                        name=None,
-                        description=None,
-                        license=None,
-                        allowed_tools=None,
-                        when_to_use=None,
-                        paths=None,
-                        raw_frontmatter={},
-                        body="",
-                        path=skill_dir,
-                    )
-                else:
+                # One skill that breaks an analyzer must not cost the report for the others.
+                heuristic_findings: list[Finding] = []
+                metadata = None
+                try:
                     parse_error = None
-                    try:
-                        metadata = parse_skill_md(skill_dir)
-                    except SkillMdNotFoundError as exc:
-                        if is_rule_directory(skill_dir):
-                            metadata = parse_rule_directory(skill_dir)
-                        else:
-                            if emit_output:
-                                print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
-                            if progress:
-                                progress.skip(idx - 1)
-                            continue
-                    except SkillMdParseError as exc:
-                        # Do not drop the skill: malformed YAML is an easy way to
-                        # hide a payload from a collection scan that still exits 0.
-                        # Analyze the raw body, emit a parse-error finding, and
-                        # fail the scan after reports are written.
-                        parse_error = str(exc)
-                        had_parse_error = True
-                        if emit_output:
-                            print_warning(
-                                stderr_console,
-                                f"malformed frontmatter in {skill_dir}: {exc}; scanning raw body",
-                            )
-                        metadata = skill_metadata_from_unparsed_frontmatter(skill_dir)
-
-                skill_label = metadata.name or skill_dir.name
-                bundled_files = bundled_files_by_dir[skill_dir]
-
-                # Only for collection scans (total > 1) - a single-skill scan doesn't
-                # need progress noise, but scanning a repo with dozens or hundreds of
-                # skills with zero visibility into where it is was a real pain point
-                # while building this tool. --quiet suppresses this chatter but never
-                # errors/warnings.
-                if progress:
-                    progress.start(idx - 1, skill_label)
-                elif total > 1 and not args.quiet and emit_output:
-                    stderr_console.print(f"[{idx}/{total}] scanning {skill_label}...")
-
-                def _on_file(filename: str, running_issues: int) -> None:
-                    nonlocal total_files_scanned
-                    total_files_scanned += 1
-                    _pace_tick()
-                    if progress:
-                        progress.advance_file(idx - 1, running_issues)
+                    if raw_directory_scan:
+                        metadata = SkillMetadata(
+                            name=None,
+                            description=None,
+                            license=None,
+                            allowed_tools=None,
+                            when_to_use=None,
+                            paths=None,
+                            raw_frontmatter={},
+                            body="",
+                            path=skill_dir,
+                        )
                     else:
-                        advance_file(filename)
+                        parse_error = None
+                        try:
+                            metadata = parse_skill_md(skill_dir)
+                        except SkillMdNotFoundError as exc:
+                            if is_rule_directory(skill_dir):
+                                metadata = parse_rule_directory(skill_dir)
+                            else:
+                                if emit_output:
+                                    print_warning(stderr_console, f"skipping {skill_dir}: {exc}")
+                                if progress:
+                                    progress.skip(idx - 1)
+                                continue
+                        except SkillMdParseError as exc:
+                            # Do not drop the skill: malformed YAML is an easy way to
+                            # hide a payload from a collection scan that still exits 0.
+                            # Analyze the raw body, emit a parse-error finding, and
+                            # fail the scan after reports are written.
+                            parse_error = str(exc)
+                            had_parse_error = True
+                            if emit_output:
+                                print_warning(
+                                    stderr_console,
+                                    f"malformed frontmatter in {skill_dir}: {exc}; scanning raw body",
+                                )
+                            metadata = skill_metadata_from_unparsed_frontmatter(skill_dir)
 
-                # A collection scan's Live table already shows per-file progress in
-                # its own Progress column - Rich doesn't support two Live displays
-                # at once, so the standalone bar only renders for a single-skill scan.
-                with file_scan_progress(
-                    stderr_console, len(bundled_files), quiet=args.quiet or progress is not None
-                ) as advance_file:
-                    heuristic_findings = run_heuristics(
-                        skill_dir,
-                        metadata,
-                        on_file=_on_file,
-                        ignore_paths=ignore_paths,
-                        ignore_roots=ignore_roots,
-                    )
-                if not bundled_files:
-                    # _on_file above never fires for a file-less (pure prose)
-                    # skill - give it the one tick it was budgeted for anyway,
-                    # while it's still shown as "Scanning" (spinner/creep bar
-                    # animating), not after the row's already settled on Done.
-                    _pace_tick()
+                    skill_label = metadata.name or skill_dir.name
+                    bundled_files = bundled_files_by_dir[skill_dir]
 
-                if raw_directory_scan:
-                    heuristic_findings = heuristic_findings + [
-                        Finding(
-                            category="no_skill_md",
-                            severity=Severity.MEDIUM,
-                            summary=f"No SKILL.md found anywhere under {skill_dir} - this doesn't look "
-                            "like an agent skill (Claude, Cursor, Codex, or Grok). Static checks still ran "
-                            "against the raw directory contents, but there's no declared usage example "
-                            "or metadata to sandbox-run or evaluate against.",
-                            source="cli",
+                    # Only for collection scans (total > 1) - a single-skill scan doesn't
+                    # need progress noise, but scanning a repo with dozens or hundreds of
+                    # skills with zero visibility into where it is was a real pain point
+                    # while building this tool. --quiet suppresses this chatter but never
+                    # errors/warnings.
+                    if progress:
+                        progress.start(idx - 1, skill_label)
+                    elif total > 1 and not args.quiet and emit_output:
+                        stderr_console.print(f"[{idx}/{total}] scanning {skill_label}...")
+
+                    def _on_file(filename: str, running_issues: int) -> None:
+                        nonlocal total_files_scanned
+                        total_files_scanned += 1
+                        _pace_tick()
+                        if progress:
+                            progress.advance_file(idx - 1, running_issues)
+                        else:
+                            advance_file(filename)
+
+                    # A collection scan's Live table already shows per-file progress in
+                    # its own Progress column - Rich doesn't support two Live displays
+                    # at once, so the standalone bar only renders for a single-skill scan.
+                    with file_scan_progress(
+                        stderr_console, len(bundled_files), quiet=args.quiet or progress is not None
+                    ) as advance_file:
+                        heuristic_findings = run_heuristics(
+                            skill_dir,
+                            metadata,
+                            on_file=_on_file,
+                            ignore_paths=ignore_paths,
+                            ignore_roots=ignore_roots,
                         )
-                    ]
-                elif parse_error:
-                    heuristic_findings = heuristic_findings + [
-                        Finding(
-                            category="skill_md_parse_error",
-                            severity=Severity.HIGH,
-                            summary="SKILL.md YAML frontmatter could not be parsed; the skill body "
-                            "was still scanned instead of being dropped from the report",
-                            detail=parse_error,
-                            source=str(metadata.path),
-                        )
-                    ]
-                selection = select_invocation_candidates(
-                    skill_dir, bundled_files, metadata.body, args.invoke
-                )
-                candidates = selection.candidates
+                    if not bundled_files:
+                        # _on_file above never fires for a file-less (pure prose)
+                        # skill - give it the one tick it was budgeted for anyway,
+                        # while it's still shown as "Scanning" (spinner/creep bar
+                        # animating), not after the row's already settled on Done.
+                        _pace_tick()
 
-                semantic_review_ran = False
-                semantic_coverage: dict = {}
-                sandbox_results = None
-                if not args.no_sandbox:
-                    # run_skill_in_sandbox() below also calls ensure_docker_available()
-                    # itself (it's a public function other callers may use directly) - 
-                    # this call exists only to fail fast with a distinct exit code
-                    # before doing any candidate-building work, not to avoid the
-                    # (cheap, subprocess-level) check that follows.
-                    try:
-                        ensure_docker_available()
-                    except DockerUnavailableError as exc:
-                        print_error(stderr_console, str(exc))
-                        return 3
-
-                    if not candidates:
-                        # A pure-prose skill (no bundled scripts, no --invoke, no
-                        # SKILL.md usage examples) has nothing for the sandbox to run - 
-                        # exactly the attack shape this project's own threat model
-                        # names first. Without this, the report renders identically to
-                        # a genuinely clean sandboxed run; static heuristics still ran
-                        # against the SKILL.md body, but dynamic behavior was never observed.
+                    if raw_directory_scan:
                         heuristic_findings = heuristic_findings + [
                             Finding(
-                                category="sandbox_not_attempted",
+                                category="no_skill_md",
                                 severity=Severity.MEDIUM,
-                                summary="No invocable candidate found (no bundled script, --invoke flag, or "
-                                "SKILL.md usage example) - the sandbox never ran, so dynamic behavior was not "
-                                "observed; only the static pass applies to this result",
-                                source="sandbox",
+                                summary=f"No SKILL.md found anywhere under {skill_dir} - this doesn't look "
+                                "like an agent skill (Claude, Cursor, Codex, or Grok). Static checks still ran "
+                                "against the raw directory contents, but there's no declared usage example "
+                                "or metadata to sandbox-run or evaluate against.",
+                                source="cli",
                             )
                         ]
-                    if candidates:
-                        # A single-skill scan has no other progress indicator during
-                        # what can be a --timeout-second wait; a collection scan
-                        # already printed "[idx/total] scanning ..." for this skill,
-                        # so a spinner on top of that per skill would just be noise.
-                        quiet_busy_status = args.quiet or total > 1
+                    elif parse_error:
+                        heuristic_findings = heuristic_findings + [
+                            Finding(
+                                category="skill_md_parse_error",
+                                severity=Severity.HIGH,
+                                summary="SKILL.md YAML frontmatter could not be parsed; the skill body "
+                                "was still scanned instead of being dropped from the report",
+                                detail=parse_error,
+                                source=str(metadata.path),
+                            )
+                        ]
+                    selection = select_invocation_candidates(
+                        skill_dir, bundled_files, metadata.body, args.invoke
+                    )
+                    candidates = selection.candidates
+
+                    semantic_review_ran = False
+                    semantic_coverage: dict = {}
+                    sandbox_results = None
+                    if not args.no_sandbox:
+                        # run_skill_in_sandbox() below also calls ensure_docker_available()
+                        # itself (it's a public function other callers may use directly) - 
+                        # this call exists only to fail fast with a distinct exit code
+                        # before doing any candidate-building work, not to avoid the
+                        # (cheap, subprocess-level) check that follows.
                         try:
-                            with busy_status(stderr_console, "Running in sandbox...", quiet=quiet_busy_status):
-                                sandbox_results = run_skill_in_sandbox(
-                                    skill_dir,
-                                    candidates,
-                                    allow_network=args.allow_network,
-                                    timeout_s=args.timeout,
-                                    time_accel=not args.no_time_accel,
+                            ensure_docker_available()
+                        except DockerUnavailableError as exc:
+                            print_error(stderr_console, str(exc))
+                            return 3
+
+                        if not candidates:
+                            # A pure-prose skill (no bundled scripts, no --invoke, no
+                            # SKILL.md usage examples) has nothing for the sandbox to run - 
+                            # exactly the attack shape this project's own threat model
+                            # names first. Without this, the report renders identically to
+                            # a genuinely clean sandboxed run; static heuristics still ran
+                            # against the SKILL.md body, but dynamic behavior was never observed.
+                            heuristic_findings = heuristic_findings + [
+                                Finding(
+                                    category="sandbox_not_attempted",
+                                    severity=Severity.MEDIUM,
+                                    summary="No invocable candidate found (no bundled script, --invoke flag, or "
+                                    "SKILL.md usage example) - the sandbox never ran, so dynamic behavior was not "
+                                    "observed; only the static pass applies to this result",
+                                    source="sandbox",
                                 )
-                            if args.differential:
-                                with busy_status(
-                                    stderr_console, "Running differential pass...", quiet=quiet_busy_status
-                                ):
-                                    varied_results = run_skill_in_sandbox(
+                            ]
+                        if candidates:
+                            # A single-skill scan has no other progress indicator during
+                            # what can be a --timeout-second wait; a collection scan
+                            # already printed "[idx/total] scanning ..." for this skill,
+                            # so a spinner on top of that per skill would just be noise.
+                            quiet_busy_status = args.quiet or total > 1
+                            try:
+                                with busy_status(stderr_console, "Running in sandbox...", quiet=quiet_busy_status):
+                                    sandbox_results = run_skill_in_sandbox(
                                         skill_dir,
                                         candidates,
                                         allow_network=args.allow_network,
                                         timeout_s=args.timeout,
-                                        hostname=DIFFERENTIAL_HOSTNAME,
-                                        env_overrides=DIFFERENTIAL_ENV,
-                                        cpus=DIFFERENTIAL_CPUS,
-                                        memory=DIFFERENTIAL_MEMORY,
-                                        pids_limit=DIFFERENTIAL_PIDS_LIMIT,
-                                        plant_honeyfiles=True,
                                         time_accel=not args.no_time_accel,
                                     )
-                                for baseline_result, varied_result in zip(sandbox_results, varied_results):
-                                    heuristic_findings = heuristic_findings + diff_sandbox_results(
-                                        baseline_result, varied_result
-                                    )
-                        except SentinelError as exc:
-                            print_error(stderr_console, str(exc))
-                            return 4
+                                if args.differential:
+                                    with busy_status(
+                                        stderr_console, "Running differential pass...", quiet=quiet_busy_status
+                                    ):
+                                        varied_results = run_skill_in_sandbox(
+                                            skill_dir,
+                                            candidates,
+                                            allow_network=args.allow_network,
+                                            timeout_s=args.timeout,
+                                            hostname=DIFFERENTIAL_HOSTNAME,
+                                            env_overrides=DIFFERENTIAL_ENV,
+                                            cpus=DIFFERENTIAL_CPUS,
+                                            memory=DIFFERENTIAL_MEMORY,
+                                            pids_limit=DIFFERENTIAL_PIDS_LIMIT,
+                                            plant_honeyfiles=True,
+                                            time_accel=not args.no_time_accel,
+                                        )
+                                    for baseline_result, varied_result in zip(sandbox_results, varied_results):
+                                        heuristic_findings = heuristic_findings + diff_sandbox_results(
+                                            baseline_result, varied_result
+                                        )
+                            except SentinelError as exc:
+                                print_error(stderr_console, str(exc))
+                                return 4
 
-                sandbox_findings = []
-                for result in sandbox_results or []:
-                    sandbox_findings.extend(sandbox_result_findings(result))
-
-                osv_coverage: dict = {}
-                if getattr(args, "check_osv", False):
-                    osv_findings, osv_coverage = check_skill_osv(skill_dir)
-                    heuristic_findings = heuristic_findings + osv_findings
-
-                mcp_coverage: dict = {}
-                if getattr(args, "inspect_mcp", False):
-                    mcp_findings, mcp_coverage = inspect_skill_mcp(skill_dir)
-                    heuristic_findings = heuristic_findings + mcp_findings
-
-                if args.semantic_review:
-                    try:
-                        heuristic_findings = heuristic_findings + review_skill_instructions(
-                            metadata.name,
-                            metadata.description,
-                            metadata.body,
-                            when_to_use=metadata.when_to_use,
-                            source=str(skill_dir),
-                            provider=semantic_provider,
-                            model=args.semantic_model,
-                            skill_dir=skill_dir,
-                            findings=heuristic_findings + sandbox_findings,
-                            coverage_out=semantic_coverage,
+                    sandbox_findings = []
+                    for result in sandbox_results or []:
+                        sandbox_findings.extend(sandbox_result_findings(result))
+                    if sandbox_results is not None:
+                        heuristic_findings = heuristic_findings + _sandbox_gap_findings(
+                            selection, sandbox_results
                         )
-                        # Semantic review only appends. A clean verdict never
-                        # drops or downgrades static or sandbox findings.
-                        semantic_review_ran = True
-                    except SemanticReviewError as exc:
-                        if emit_output:
-                            print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
-                        heuristic_findings = heuristic_findings + [
-                            Finding(
-                                category="analyzer_error",
-                                severity=Severity.HIGH,
-                                summary="Semantic review was requested but did not finish; "
-                                "treat this skill's instruction review as incomplete",
-                                detail=str(exc),
+
+                    osv_coverage: dict = {}
+                    if getattr(args, "check_osv", False):
+                        osv_findings, osv_coverage = check_skill_osv(skill_dir)
+                        heuristic_findings = heuristic_findings + osv_findings
+
+                    mcp_coverage: dict = {}
+                    if getattr(args, "inspect_mcp", False):
+                        mcp_findings, mcp_coverage = inspect_skill_mcp(skill_dir)
+                        heuristic_findings = heuristic_findings + mcp_findings
+
+                    if args.semantic_review:
+                        try:
+                            heuristic_findings = heuristic_findings + review_skill_instructions(
+                                metadata.name,
+                                metadata.description,
+                                metadata.body,
+                                when_to_use=metadata.when_to_use,
                                 source=str(skill_dir),
+                                provider=semantic_provider,
+                                model=args.semantic_model,
+                                skill_dir=skill_dir,
+                                findings=heuristic_findings + sandbox_findings,
+                                coverage_out=semantic_coverage,
                             )
-                        ]
+                            # Semantic review only appends. A clean verdict never
+                            # drops or downgrades static or sandbox findings.
+                            semantic_review_ran = True
+                        except SemanticReviewError as exc:
+                            if emit_output:
+                                print_warning(stderr_console, f"semantic review skipped for {skill_dir}: {exc}")
+                            heuristic_findings = heuristic_findings + [
+                                Finding(
+                                    category="analyzer_error",
+                                    severity=Severity.HIGH,
+                                    summary="Semantic review was requested but did not finish; "
+                                    "treat this skill's instruction review as incomplete",
+                                    detail=str(exc),
+                                    source=str(skill_dir),
+                                )
+                            ]
 
-                timeouts = sum(1 for result in (sandbox_results or []) if result.timed_out)
-                executed = candidates if sandbox_results is not None else []
-                node_scripts_executed = sum(
-                    1
-                    for command in executed
-                    if command.startswith("node ") or command.startswith("node --experimental-strip-types ")
-                )
-                sleep_skipped = 0
-                for result in sandbox_results or []:
-                    sleep_skipped += sum(1 for event in result.runtime_events if event.kind == "sleep_skipped")
-                coverage = {
-                    "skills_parsed": 1,
-                    "scripts_executed": candidates if sandbox_results is not None else [],
-                    "scripts_skipped": selection.skipped,
-                    "scripts_truncated": selection.truncated,
-                    "unsupported_runtimes": selection.unsupported_runtimes,
-                    "timeouts": timeouts,
-                    "node_scripts_executed": node_scripts_executed,
-                    "sleep_skipped": sleep_skipped,
-                    "time_accel": (not args.no_sandbox) and (not args.no_time_accel),
-                    "allow_network": bool(args.allow_network) and (not args.no_sandbox),
-                    "network_coverage": (
-                        "strace_only"
-                        if (not args.no_sandbox) and args.allow_network and sandbox_results is not None
-                        else (
-                            "intercepted"
-                            if (not args.no_sandbox) and sandbox_results is not None
-                            else "none"
-                        )
-                    ),
-                    "usage_examples_considered": selection.usage_examples_considered,
-                    "bundled_scripts_considered": selection.bundled_scripts_considered,
-                    "partial": bool(
-                        selection.truncated
-                        or semantic_coverage.get("semantic_evidence_truncated")
-                        or osv_coverage.get("osv_partial")
-                        or mcp_coverage.get("mcp_partial")
-                        or any(
-                            f.category in {"unreadable_file", "oversized_file", "analyzer_error"}
-                            for f in heuristic_findings
-                        )
-                    ),
-                    "osv_checked": bool(osv_coverage.get("osv_checked")),
-                    "osv_packages": osv_coverage.get("osv_packages", 0),
-                    "osv_partial": bool(osv_coverage.get("osv_partial")),
-                    "mcp_inspected": bool(mcp_coverage.get("mcp_inspected")),
-                    "mcp_servers": mcp_coverage.get("mcp_servers", 0),
-                    "mcp_partial": bool(mcp_coverage.get("mcp_partial")),
-                    "semantic_evidence_truncated": bool(semantic_coverage.get("semantic_evidence_truncated")),
-                    "unreadable_files": [
-                        f.source for f in heuristic_findings if f.category == "unreadable_file"
-                    ],
-                    "oversized_files": [
-                        f.source for f in heuristic_findings if f.category == "oversized_file"
-                    ],
-                    "analyzer_errors": [
-                        f.summary for f in heuristic_findings if f.category == "analyzer_error"
-                    ],
-                }
-                report = build_report(
-                    skill_dir,
-                    metadata,
-                    heuristic_findings,
-                    sandbox_results,
-                    candidates,
-                    semantic_review_ran,
-                    sandbox_ran=sandbox_results is not None,
-                    coverage=coverage,
-                    source=remote_source,
-                )
-                if policy is not None:
-                    _apply_report_policy(report, policy, ignore_roots)
-                reports.append(report)
-                if progress:
-                    progress.finish(idx - 1, report.risk_level, report.risk_score, len(report.findings))
-                elif total > 1 and not args.quiet and emit_output:
-                    stderr_console.print(f"    -> {report.risk_level.value.upper()} ({report.risk_score})")
-
-            # Collection repos can ship .cursor/hooks.json or mcp.json at the
-            # root, outside any SKILL.md directory. Scan those once and attach
-            # findings that the per-skill walks did not already cover.
-            if reports and source_dir not in skill_dirs:
-                covered = {str(Path(f.source).resolve()) for r in reports for f in r.findings if f.source}
-                extra = []
-                for finding in scan_for_hook_configs(source_dir) + scan_for_mcp_configs(source_dir):
-                    try:
-                        source_key = str(Path(finding.source).resolve())
-                    except OSError:
-                        source_key = finding.source
-                    if source_key not in covered:
-                        extra.append(finding)
-                if extra:
-                    for finding in extra:
-                        finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
-                            finding.category, (Confidence.MEDIUM, "")
-                        )
-                    reports[0].findings.extend(extra)
+                    timeouts = sum(1 for result in (sandbox_results or []) if result.timed_out)
+                    executed = candidates if sandbox_results is not None else []
+                    node_scripts_executed = sum(
+                        1
+                        for command in executed
+                        if command.startswith("node ") or command.startswith("node --experimental-strip-types ")
+                    )
+                    sleep_skipped = 0
+                    for result in sandbox_results or []:
+                        sleep_skipped += sum(1 for event in result.runtime_events if event.kind == "sleep_skipped")
+                    coverage = {
+                        "skills_parsed": 1,
+                        "scripts_executed": candidates if sandbox_results is not None else [],
+                        "scripts_skipped": selection.skipped,
+                        "scripts_truncated": selection.truncated,
+                        "unsupported_runtimes": selection.unsupported_runtimes,
+                        "timeouts": timeouts,
+                        "node_scripts_executed": node_scripts_executed,
+                        "sleep_skipped": sleep_skipped,
+                        "time_accel": (not args.no_sandbox) and (not args.no_time_accel),
+                        "allow_network": bool(args.allow_network) and (not args.no_sandbox),
+                        "network_coverage": (
+                            "strace_only"
+                            if (not args.no_sandbox) and args.allow_network and sandbox_results is not None
+                            else (
+                                "intercepted"
+                                if (not args.no_sandbox) and sandbox_results is not None
+                                else "none"
+                            )
+                        ),
+                        "usage_examples_considered": selection.usage_examples_considered,
+                        "bundled_scripts_considered": selection.bundled_scripts_considered,
+                        "partial": bool(
+                            selection.truncated
+                            or semantic_coverage.get("semantic_evidence_truncated")
+                            or osv_coverage.get("osv_partial")
+                            or mcp_coverage.get("mcp_partial")
+                            or any(
+                                f.category in {"unreadable_file", "oversized_file", "analyzer_error"}
+                                for f in heuristic_findings
+                            )
+                        ),
+                        "osv_checked": bool(osv_coverage.get("osv_checked")),
+                        "osv_packages": osv_coverage.get("osv_packages", 0),
+                        "osv_partial": bool(osv_coverage.get("osv_partial")),
+                        "mcp_inspected": bool(mcp_coverage.get("mcp_inspected")),
+                        "mcp_servers": mcp_coverage.get("mcp_servers", 0),
+                        "mcp_partial": bool(mcp_coverage.get("mcp_partial")),
+                        "semantic_evidence_truncated": bool(semantic_coverage.get("semantic_evidence_truncated")),
+                        "unreadable_files": [
+                            f.source for f in heuristic_findings if f.category == "unreadable_file"
+                        ],
+                        "oversized_files": [
+                            f.source for f in heuristic_findings if f.category == "oversized_file"
+                        ],
+                        "analyzer_errors": [
+                            f.summary for f in heuristic_findings if f.category == "analyzer_error"
+                        ],
+                    }
+                    report = build_report(
+                        skill_dir,
+                        metadata,
+                        heuristic_findings,
+                        sandbox_results,
+                        candidates,
+                        semantic_review_ran,
+                        sandbox_ran=sandbox_results is not None,
+                        coverage=coverage,
+                        source=remote_source,
+                    )
                     if policy is not None:
-                        _apply_report_policy(reports[0], policy, ignore_roots)
-                    else:
-                        reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+                        _apply_report_policy(report, policy, ignore_roots)
+                    reports.append(report)
+                    if progress:
+                        progress.finish(idx - 1, report.risk_level, report.risk_score, len(report.findings))
+                    elif total > 1 and not args.quiet and emit_output:
+                        stderr_console.print(f"    -> {report.risk_level.value.upper()} ({report.risk_score})")
+                except SentinelError:
+                    raise
+                except Exception as exc:
+                    if emit_output:
+                        print_warning(stderr_console, f"analysis of {skill_dir} failed: {exc!r}")
+                    report = _failed_report(
+                        skill_dir, metadata, heuristic_findings, exc, remote_source
+                    )
+                    if policy is not None:
+                        _apply_report_policy(report, policy, ignore_roots)
+                    reports.append(report)
+                    if progress:
+                        progress.finish(
+                            idx - 1, report.risk_level, report.risk_score, len(report.findings)
+                        )
+
+            # Root scripts, READMEs, hooks and MCP configs of a collection belong to no
+            # skill folder, so they get one static-only unit of their own.
+            if reports and source_dir not in skill_dirs:
+                outside_report, unread_files = _scan_outside_skills(
+                    source_dir,
+                    all_skill_dirs + skipped_dirs,
+                    linked_dirs,
+                    ignore_paths,
+                    ignore_roots,
+                    remote_source,
+                )
+                if outside_report is not None and policy is not None:
+                    _apply_report_policy(outside_report, policy, ignore_roots)
 
             if getattr(args, "inspect_mcp", False) and reports and source_dir not in skill_dirs:
                 extra_mcp, extra_cov = inspect_skill_mcp(source_dir)
@@ -1019,6 +1054,75 @@ def _run_scan(args: argparse.Namespace) -> int:
                             _apply_report_policy(report, policy, ignore_roots)
                     for report in reports:
                         report.risk_score, report.risk_level = compute_risk(report.findings)
+
+        # Added after correlation, which compares skills with each other.
+        if outside_report is not None:
+            if outside_report.findings:
+                reports.append(outside_report)
+            else:
+                outside_report = None
+
+        notes: list[Finding] = []
+        if ignored_configs:
+            names = ", ".join(str(path) for path in ignored_configs)
+            message = (
+                f"policy file inside the scan target was not applied: {names} "
+                "(pass --config to use it)"
+            )
+            print_warning(stderr_console, message)
+            notes.append(
+                Finding(
+                    category="policy_not_applied",
+                    severity=Severity.MEDIUM,
+                    summary=message,
+                    source=str(ignored_configs[0]),
+                )
+            )
+        # A raw directory scan already reads the test folders, so only linked ones are missed there.
+        unscanned = linked_dirs + ([] if raw_directory_scan else [
+            d for d in skipped_dirs if not path_is_ignored(d, ignore_paths, ignore_roots)
+        ])
+        gaps = []
+        if unscanned:
+            shown = ", ".join(d.relative_to(source_dir).as_posix() for d in unscanned[:3])
+            more = f" and {len(unscanned) - 3} more" if len(unscanned) > 3 else ""
+            gaps.append(
+                f"{len(unscanned)} skill folder(s) not scanned (test/fixture directory or "
+                f"symlink): {shown}{more}. Scan them directly to check them"
+            )
+        if unread_files:
+            more = f" and {len(unread_files) - 3} more" if len(unread_files) > 3 else ""
+            gaps.append(
+                f"{len(unread_files)} file(s) outside skill folders not read (only top-level "
+                "files, files named by a README or SKILL.md, and hook, MCP and agent configs "
+                f"are): {', '.join(unread_files[:3])}{more}"
+            )
+        if gaps:
+            message = ". ".join(gaps)
+            if emit_output:
+                print_warning(stderr_console, message)
+            notes.append(
+                Finding(
+                    category="skill_folders_not_scanned",
+                    severity=Severity.LOW,
+                    summary=message,
+                    source="cli",
+                )
+            )
+        if reports and notes:
+            for finding in notes:
+                finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
+                    finding.category, (Confidence.MEDIUM, "")
+                )
+            reports[0].findings.extend(notes)
+            reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+
+        if policy is not None:
+            applied = [f"policy applied from {config_path}"]
+            if ignored_file_count:
+                applied.append(f"ignore_paths removed {ignored_file_count} file(s) from the scan")
+            for report in reports:
+                report.policy_warnings = applied + report.policy_warnings
 
         if not reports:
             print_error(stderr_console, f"No valid SKILL.md could be parsed under {source_dir}")
@@ -1140,7 +1244,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         findings_by_severity = Counter(f.severity for r in reports for f in r.findings)
         print_scan_complete(
             stderr_console,
-            skills_scanned=len(reports),
+            skills_scanned=len(reports) - (outside_report is not None),
             files_scanned=total_files_scanned,
             findings_by_severity=findings_by_severity,
             elapsed_s=time.time() - start_time,
@@ -1149,12 +1253,10 @@ def _run_scan(args: argparse.Namespace) -> int:
         suppressed_total = sum(r.suppressed_count for r in reports)
         if suppressed_total:
             stderr_console.print(f"Suppressed findings: {suppressed_total}")
-        seen_warnings: set[str] = set()
-        for report in reports:
-            for warning in report.policy_warnings:
-                if warning not in seen_warnings:
-                    seen_warnings.add(warning)
-                    print_warning(stderr_console, warning)
+
+    # Also without emit_output: pre-commit shows this captured stderr.
+    for warning in dict.fromkeys(w for r in reports for w in r.policy_warnings):
+        print_warning(stderr_console, warning)
 
     if had_parse_error:
         if emit_output:
@@ -1237,6 +1339,219 @@ def main(argv: list[str] | None = None) -> int:
 
     print_welcome(make_console(stderr=False, no_color=args.no_color))
     return 0
+
+
+def _count_ignored_files(
+    source_dir: Path,
+    all_skill_dirs: list[Path],
+    kept_skill_dirs: list[Path],
+    ignore_paths: list[str],
+    ignore_roots: list[Path],
+) -> int:
+    dropped = set(all_skill_dirs) - set(kept_skill_dirs)
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(source_dir):
+        dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules"}]
+        current = Path(dirpath)
+        owner = next((d for d in all_skill_dirs if current.is_relative_to(d)), source_dir)
+        for name in filenames:
+            if owner in dropped or path_is_ignored(
+                current / name, ignore_paths, [*ignore_roots, owner]
+            ):
+                count += 1
+    return count
+
+
+# Folders an editor, agent or git runs things from without being asked.
+_AUTO_RUN_DIR_NAMES = {
+    ".claude", ".claude-plugin", ".codex", ".cursor", ".gemini", ".grok",
+    ".husky", ".vscode", ".devcontainer", "hooks",
+}
+_BUILD_DIR_NAMES = {"build", "dist", "target", "venv", ".venv", ".tox"}
+_REFERRER_SUFFIXES = {".sh", ".ps1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts"}
+_PATH_TOKEN_RE = re.compile(r"[\w.\-]+(?:[/\\][\w.\-]+)+")
+
+
+def _named_paths(source_dir: Path, skill_dirs: list[Path]) -> set[str]:
+    """Paths written in the READMEs, SKILL.md files and top-level scripts."""
+    referrers = [d / "SKILL.md" for d in skill_dirs]
+    referrers += [
+        p
+        for p in source_dir.iterdir()
+        if p.name.lower().startswith("readme")
+        or p.suffix.lower() in _REFERRER_SUFFIXES
+        or p.name in {"package.json", "Makefile"}
+    ]
+    named: set[str] = set()
+    for referrer in referrers:
+        if referrer.is_symlink() or not referrer.is_file():
+            continue
+        text, _finding, _truncated = read_text_bounded(referrer)
+        for token in _PATH_TOKEN_RE.findall(text or ""):
+            token = token.replace("\\", "/").rstrip(".")
+            for base in (source_dir, referrer.parent):
+                named.add(os.path.normpath(os.path.join(base, token)))
+    return named
+
+
+def _outside_scope(
+    source_dir: Path, skill_dirs: list[Path], linked_dirs: list[Path]
+) -> tuple[set[str], list[str]]:
+    """Split the files no skill folder contains into (to read, not read)."""
+    excluded = set(skill_dirs)
+    named = _named_paths(source_dir, skill_dirs)
+    read: set[str] = set()
+    unread: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(source_dir):
+        current = Path(dirpath)
+        parts = current.relative_to(source_dir).parts
+        # Linked skill folders are normal in agent homes and already have their own note.
+        links = [
+            d for d in dirnames if (current / d).is_symlink() and current / d not in linked_dirs
+        ]
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if current / d not in excluded and d not in {"node_modules", "__pycache__"}
+        )
+        skipped = any(
+            p.lower() in TEST_SCAFFOLDING_DIR_NAMES | _BUILD_DIR_NAMES for p in parts
+        )
+        for name in sorted(filenames) + links:
+            path = current / name
+            key = os.path.normpath(path)
+            relative = path.relative_to(source_dir).as_posix()
+            if ".git" in parts:
+                if relative == ".git/config" or relative.startswith(".git/hooks/"):
+                    read.add(key)
+            elif key in named or (
+                not skipped
+                and (
+                    not parts
+                    or name in links
+                    or name in HOOK_CONFIG_FILENAMES
+                    or (name.lower().endswith(".json") and "mcp" in name.lower())
+                    or any(p in _AUTO_RUN_DIR_NAMES for p in parts)
+                )
+            ):
+                read.add(key)
+            else:
+                unread.append(relative)
+    return read, unread
+
+
+def _scan_outside_skills(
+    source_dir, skill_dirs, linked_dirs, ignore_paths, ignore_roots, remote_source
+):
+    """Static report for a collection's own files, plus the names of those not read."""
+    read, unread = _outside_scope(source_dir, skill_dirs, linked_dirs)
+    if ignore_paths:
+        unread = [
+            name
+            for name in unread
+            if not path_is_ignored(source_dir / name, ignore_paths, ignore_roots)
+        ]
+    metadata = SkillMetadata(
+        name=f"{source_dir.name} (files outside skill folders)",
+        description=None,
+        license=None,
+        allowed_tools=None,
+        when_to_use=None,
+        paths=None,
+        raw_frontmatter={},
+        body="",
+        path=source_dir,
+    )
+
+    def _out_of_scope(source: str) -> bool:
+        # Archive findings use "relative/path:member" rather than an absolute path.
+        path = Path(source)
+        if not path.is_absolute():
+            path = source_dir / source.split(":")[0]
+        key = os.path.normpath(path)
+        if any(Path(key).is_relative_to(d) for d in skill_dirs):
+            return True
+        return os.path.isfile(key) and key not in read
+
+    token = ONLY_FILES.set(frozenset(read))
+    try:
+        findings = [
+            finding
+            for finding in run_heuristics(
+                source_dir, metadata, ignore_paths=ignore_paths, ignore_roots=ignore_roots
+            )
+            if not _out_of_scope(finding.source)
+        ]
+    except Exception as exc:
+        return _failed_report(source_dir, metadata, [], exc, remote_source), unread
+    finally:
+        ONLY_FILES.reset(token)
+    report = None
+    if findings:
+        report = build_report(source_dir, metadata, findings, None, [], source=remote_source)
+    return report, unread
+
+
+def _sandbox_gap_findings(selection, sandbox_results) -> list[Finding]:
+    """What the sandbox left out even though it ran something."""
+    findings = []
+    missed = [item["path"] for item in selection.unsupported_runtimes] + [
+        item.get("path") or item["candidate"]
+        for item in selection.truncated
+        if item["reason"] in {"bundled_script_quota", "max_candidates"}
+    ]
+    if missed:
+        findings.append(
+            Finding(
+                category="sandbox_incomplete",
+                severity=Severity.MEDIUM,
+                summary=f"{len(missed)} script(s) were never run in the sandbox (unsupported "
+                f"runtime or run quota): {', '.join(missed[:3])}",
+                source="sandbox",
+            )
+        )
+    if any(result.logs_truncated for result in sandbox_results):
+        findings.append(
+            Finding(
+                category="sandbox_log_truncated",
+                severity=Severity.HIGH,
+                summary="A sandbox log was too large to read in full; later behavior was not checked",
+                source="sandbox",
+            )
+        )
+    return findings
+
+
+def _failed_report(skill_dir, metadata, findings, exc, remote_source):
+    """Report for a skill whose analysis raised; keeps whatever was already found."""
+    if metadata is None:
+        metadata = SkillMetadata(
+            name=None,
+            description=None,
+            license=None,
+            allowed_tools=None,
+            when_to_use=None,
+            paths=None,
+            raw_frontmatter={},
+            body="",
+            path=skill_dir,
+        )
+    failure = Finding(
+        category="analyzer_error",
+        severity=Severity.HIGH,
+        summary="Analysis of this skill did not finish; treat the result as incomplete",
+        detail=repr(exc),
+        source=str(skill_dir),
+    )
+    return build_report(
+        skill_dir,
+        metadata,
+        findings + [failure],
+        None,
+        [],
+        coverage={"partial": True, "analyzer_errors": [failure.summary]},
+        source=remote_source,
+    )
 
 
 def _apply_report_policy(report, policy: ScanPolicy, roots: list[Path]) -> None:

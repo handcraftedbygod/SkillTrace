@@ -42,6 +42,7 @@ def build_scan_args(
     check_osv: bool = False,
     inspect_mcp: bool = False,
     fail_on: str | None = None,
+    trust_target_config: bool = True,
     quiet: bool = True,
     no_color: bool = True,
 ) -> argparse.Namespace:
@@ -58,6 +59,7 @@ def build_scan_args(
         fail_threshold=fail_on,
         config=config,
         no_config=no_config,
+        trust_target_config=trust_target_config,
         json=False,
         sarif=False,
         output=None,
@@ -90,6 +92,7 @@ def run_scan_collecting(
     check_osv: bool = False,
     inspect_mcp: bool = False,
     fail_on: str | None = None,
+    trust_target_config: bool = True,
 ) -> ScanRun:
     """Run the existing scan pipeline and return reports without CLI output."""
     from sentinel.cli import _run_scan
@@ -103,6 +106,7 @@ def run_scan_collecting(
         check_osv=check_osv,
         inspect_mcp=inspect_mcp,
         fail_on=fail_on,
+        trust_target_config=trust_target_config,
     )
     reports: list[Report] = []
     args.reports_out = reports
