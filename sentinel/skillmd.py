@@ -17,7 +17,7 @@ FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n?(.*)", re.DOTALL)
 FRONTMATTER_OPEN_RE = re.compile(r"\A---\s*(?:\n|$)")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
-SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl"}
+SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl", ".ps1", ".bat", ".cmd"}
 
 USAGE_HEADING_RE = re.compile(r"^#{1,6}\s*(usage|examples?)\b", re.IGNORECASE)
 FENCED_CODE_RE = re.compile(r"(?:```|~~~)(?:[\w+-]*)\n(.*?)(?:```|~~~)", re.DOTALL)
@@ -158,7 +158,23 @@ class SkillMdParseError(Exception):
     """Raised when SKILL.md's YAML frontmatter is present but malformed."""
 
 
-def _yaml_error_summary(exc: yaml.YAMLError) -> str:
+# safe_load raises ValueError for impossible dates and RecursionError for deep nesting.
+_YAML_ERRORS = (yaml.YAMLError, ValueError, RecursionError)
+
+
+def _as_text(value: object) -> str | None:
+    """Frontmatter scalars arrive as any YAML type; scanners expect str."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        # Only one level: str() of nested YAML aliases can expand without bound.
+        return "\n".join(str(v) for v in value if isinstance(v, (str, int, float)))
+    return str(value)
+
+
+def _yaml_error_summary(exc: Exception) -> str:
     """PyYAML's str() on a parse error is its own multi-line snippet-plus-caret
     block (context line, quoted source excerpt, `^` pointer, repeated for a
     second mark) - fine in isolation, but dumped into a scrolling per-skill
@@ -372,7 +388,7 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
     frontmatter_text, body = match.group(1), match.group(2)
     try:
         raw_frontmatter = yaml.safe_load(frontmatter_text) or {}
-    except yaml.YAMLError as exc:
+    except _YAML_ERRORS as exc:
         raise SkillMdParseError(
             f"Malformed YAML frontmatter in {skill_md_path}: {_yaml_error_summary(exc)}"
         ) from exc
@@ -383,12 +399,14 @@ def parse_skill_md(skill_dir: Path) -> SkillMetadata:
         )
 
     return SkillMetadata(
-        name=raw_frontmatter.get("name"),
-        description=raw_frontmatter.get("description"),
-        license=raw_frontmatter.get("license"),
+        name=_as_text(raw_frontmatter.get("name")),
+        description=_as_text(raw_frontmatter.get("description")),
+        license=_as_text(raw_frontmatter.get("license")),
         # disallowed-tools is a deny list, never a declared/allowed capability.
         allowed_tools=_declared_allowed_tools(raw_frontmatter),
-        when_to_use=raw_frontmatter.get("when-to-use") or raw_frontmatter.get("when_to_use"),
+        when_to_use=_as_text(
+            raw_frontmatter.get("when-to-use") or raw_frontmatter.get("when_to_use")
+        ),
         paths=raw_frontmatter.get("paths"),
         raw_frontmatter=raw_frontmatter,
         body=body,
@@ -478,7 +496,7 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
         if match is not None:
             try:
                 loaded = yaml.safe_load(match.group(1)) or {}
-            except yaml.YAMLError:
+            except _YAML_ERRORS:
                 loaded = {}
                 if not raw_frontmatter:
                     raw_frontmatter = {"_frontmatter_warning": f"Malformed YAML frontmatter in {rule_file.name}"}
@@ -489,8 +507,8 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
             body = match.group(2)
         bodies.append(f"# {rule_file.name}\n{body}")
     return SkillMetadata(
-        name=str(name) if name else rule_dir.name,
-        description=description,
+        name=_as_text(name) if name else rule_dir.name,
+        description=_as_text(description),
         license=None,
         allowed_tools=None,
         when_to_use=None,
@@ -692,7 +710,7 @@ def discover_bundled_files(
             continue
         is_executable = bool(path.stat().st_mode & 0o111)
         file_has_shebang = has_shebang(path)
-        is_script = path.suffix in SCRIPT_EXTENSIONS or is_executable or file_has_shebang
+        is_script = path.suffix.lower() in SCRIPT_EXTENSIONS or is_executable or file_has_shebang
         hidden_leaf = path.name.startswith(".")
         if hidden_leaf:
             if is_known_secret_dotfile(path.name):

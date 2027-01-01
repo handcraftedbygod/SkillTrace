@@ -135,6 +135,10 @@ CATEGORY_METADATA: dict[str, tuple[Confidence, str]] = {
     "sandbox_no_trace_data": (Confidence.HIGH, ""),
     "sandbox_not_attempted": (Confidence.HIGH, ""),
     "no_skill_md": (Confidence.HIGH, ""),
+    "policy_not_applied": (Confidence.HIGH, ""),
+    "skill_folders_not_scanned": (Confidence.HIGH, ""),
+    "sandbox_incomplete": (Confidence.HIGH, ""),
+    "sandbox_log_truncated": (Confidence.HIGH, ""),
     "network_request": (Confidence.HIGH, "T1041"),
     "dns_lookup": (Confidence.HIGH, "T1071.004"),
     "tls_handshake_failed": (Confidence.MEDIUM, ""),
@@ -219,6 +223,10 @@ FINDING_CATEGORY_LABELS: dict[str, str] = {
     "sandbox_no_trace_data": "a sandbox run that produced no trace data",
     "sandbox_not_attempted": "no dynamic behavior observed",
     "no_skill_md": "no SKILL.md found",
+    "policy_not_applied": "a policy file in the scan target that was not applied",
+    "skill_folders_not_scanned": "files or skill folders that were not scanned",
+    "sandbox_incomplete": "scripts the sandbox never ran",
+    "sandbox_log_truncated": "a sandbox log too large to read in full",
     "differential_behavior_change": "behavior that changed under different sandbox conditions",
     "semantic_review": "a concern flagged by semantic instruction review",
     "fileless_exec": "fileless execution via memfd or execveat AT_EMPTY_PATH",
@@ -1218,6 +1226,9 @@ DIAGNOSTIC_CATEGORIES = {
     "sandbox_not_attempted",
     "no_skill_md",
     "tls_handshake_failed",
+    "skill_folders_not_scanned",
+    "sandbox_incomplete",
+    "sandbox_log_truncated",
 }
 
 # Purpose-built per-category explanations - a single generic "static checks
@@ -1233,6 +1244,9 @@ DIAGNOSTIC_EXPLANATIONS = {
     "sandbox_no_trace_data": "the sandbox produced no trace data, so this result is inconclusive "
     "rather than a clean pass",
     "no_skill_md": "no SKILL.md was found, so this doesn't look like a real agent skill",
+    "skill_folders_not_scanned": "some files or skill folders were left out of this scan",
+    "sandbox_incomplete": "some scripts were never run, so their behavior wasn't observed",
+    "sandbox_log_truncated": "a sandbox log was too large to read in full, so later behavior wasn't checked",
     "tls_handshake_failed": "a TLS handshake failed during the scan (possibly certificate pinning), "
     "so that connection's traffic couldn't be inspected",
 }

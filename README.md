@@ -116,7 +116,7 @@ skilltrace mcp
 
 `skilltrace init` writes a commented `.skilltrace.yml` in the current directory (`--dir` to pick another). `--github-action` (or `--ci`) also writes `.github/workflows/skilltrace.yml`. Existing files are left alone unless `--force` is passed.
 
-A local scan auto-loads `.skilltrace.yml` or `.skilltrace.yaml` from the target root, then from the current working directory. `--config` wins over auto-discovery; `--no-config` turns discovery off. A remote URL scan never reads a config file from inside the cloned repository: only `--config` or a file in the caller's working directory applies.
+A local scan auto-loads `.skilltrace.yml` or `.skilltrace.yaml` from the current working directory. A policy file inside the scan target is only applied when the target is the working directory itself (`scan .`) or you pass it with `--config`; otherwise it is reported as not applied, and the MCP server never loads one. `--config` wins over auto-discovery; `--no-config` turns discovery off. A remote URL scan never reads a config file from inside the cloned repository: only `--config` or a file in the caller's working directory applies.
 
 ```yaml
 version: 1
