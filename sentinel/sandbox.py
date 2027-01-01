@@ -63,7 +63,14 @@ INTERPRETER_BY_SUFFIX = {
     ".zsh": "bash",
 }
 NODE_SUFFIXES = {".js", ".mjs", ".cjs", ".ts"}
-UNSUPPORTED_SCRIPT_SUFFIXES = {".rb", ".pl"}
+UNSUPPORTED_SCRIPT_RUNTIMES = {
+    ".rb": "ruby",
+    ".pl": "perl",
+    ".ps1": "powershell",
+    ".bat": "cmd",
+    ".cmd": "cmd",
+}
+MAX_LOG_BYTES = 64 * 1024 * 1024
 _SKIP_CANDIDATE_DIR_NAMES = {"node_modules", ".git", "__pycache__"}
 
 DEFAULT_MAX_CANDIDATES = 20
@@ -312,9 +319,8 @@ def _interpreter_for_script(
         if shebang in SANDBOX_INTERPRETERS:
             return shebang, None
         return None, shebang
-    if suffix in UNSUPPORTED_SCRIPT_SUFFIXES:
-        runtime = {".rb": "ruby", ".pl": "perl"}[suffix]
-        return None, runtime
+    if suffix in UNSUPPORTED_SCRIPT_RUNTIMES:
+        return None, UNSUPPORTED_SCRIPT_RUNTIMES[suffix]
     return None, None
 
 
@@ -551,6 +557,7 @@ class SandboxRunResult:
     dns_queries: list[DnsQuery]
     http_flows: list[HttpFlow]
     runtime_events: list[RuntimeEvent] = field(default_factory=list)
+    logs_truncated: bool = False
 
 
 STRACE_LINE_RE = re.compile(
@@ -559,6 +566,16 @@ STRACE_LINE_RE = re.compile(
 STRACE_CALL_RE = re.compile(r"^(?P<syscall>\w+)\((?P<args>.*)\)\s*=\s*(?P<result>.*)$")
 STRACE_UNFINISHED_RE = re.compile(r"^(?P<syscall>\w+)\((?P<args>.*)\s*<unfinished \.\.\.>$")
 STRACE_RESUMED_RE = re.compile(r"^<\.\.\. (?P<syscall>\w+) resumed>(?P<rest>.*)$")
+
+
+def _read_log(path: Path) -> str:
+    # The skill controls how much gets logged, so never load more than the cap.
+    with path.open("rb") as handle:
+        return handle.read(MAX_LOG_BYTES).decode("utf-8", errors="replace")
+
+
+def _logs_truncated(scratch_dir: Path) -> bool:
+    return any(p.is_file() and p.stat().st_size > MAX_LOG_BYTES for p in scratch_dir.iterdir())
 
 
 def parse_strace_log(path: Path) -> list[StraceEvent]:
@@ -571,7 +588,7 @@ def parse_strace_log(path: Path) -> list[StraceEvent]:
     pending: dict[str, tuple[str, str, str]] = {}  # pid -> (timestamp, syscall, partial_args)
 
     try:
-        log_text = path.read_text(errors="replace")
+        log_text = _read_log(path)
     except OSError:
         return []
 
@@ -1097,7 +1114,7 @@ def parse_dnsmasq_log(path: Path) -> list[DnsQuery]:
 
     queries: list[DnsQuery] = []
     try:
-        log_text = path.read_text(errors="replace")
+        log_text = _read_log(path)
     except OSError:
         return []
     for line in log_text.splitlines():
@@ -1125,7 +1142,7 @@ def parse_runtime_log(path: Path) -> list[RuntimeEvent]:
         return []
     events: list[RuntimeEvent] = []
     try:
-        log_text = path.read_text(errors="replace")
+        log_text = _read_log(path)
     except OSError:
         return []
     for line in log_text.splitlines():
@@ -1151,7 +1168,7 @@ def parse_mitm_log(path: Path) -> list[HttpFlow]:
 
     flows: list[HttpFlow] = []
     try:
-        log_text = path.read_text(errors="replace")
+        log_text = _read_log(path)
     except OSError:
         return []
     for line in log_text.splitlines():
@@ -1315,10 +1332,9 @@ def _run_one_candidate(
     try:
         result = subprocess.run(
             docker_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            # Never read, and a chatty skill could fill host memory with it.
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=timeout_s,
         )
         exit_code = result.returncode
@@ -1332,6 +1348,7 @@ def _run_one_candidate(
     http_flows = parse_mitm_log(scratch_dir / "mitm.log")
     runtime_events = parse_runtime_log(scratch_dir / "runtime.jsonl")
 
+    logs_truncated = _logs_truncated(scratch_dir)
     shutil.rmtree(scratch_dir, ignore_errors=True)
 
     return SandboxRunResult(
@@ -1342,4 +1359,5 @@ def _run_one_candidate(
         dns_queries=dns_queries,
         http_flows=http_flows,
         runtime_events=runtime_events,
+        logs_truncated=logs_truncated,
     )

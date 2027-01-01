@@ -857,6 +857,10 @@ def _run_scan(args: argparse.Namespace) -> int:
                 sandbox_findings = []
                 for result in sandbox_results or []:
                     sandbox_findings.extend(sandbox_result_findings(result))
+                if sandbox_results is not None:
+                    heuristic_findings = heuristic_findings + _sandbox_gap_findings(
+                        selection, sandbox_results
+                    )
 
                 osv_coverage: dict = {}
                 if getattr(args, "check_osv", False):
@@ -1363,6 +1367,36 @@ def _scan_outside_skills(source_dir, skill_dirs, ignore_paths, ignore_roots, rem
     if not findings:
         return None
     return build_report(source_dir, metadata, findings, None, [], source=remote_source)
+
+
+def _sandbox_gap_findings(selection, sandbox_results) -> list[Finding]:
+    """What the sandbox left out even though it ran something."""
+    findings = []
+    missed = [item["path"] for item in selection.unsupported_runtimes] + [
+        item.get("path") or item["candidate"]
+        for item in selection.truncated
+        if item["reason"] in {"bundled_script_quota", "max_candidates"}
+    ]
+    if missed:
+        findings.append(
+            Finding(
+                category="sandbox_incomplete",
+                severity=Severity.MEDIUM,
+                summary=f"{len(missed)} script(s) were never run in the sandbox (unsupported "
+                f"runtime or run quota): {', '.join(missed[:3])}",
+                source="sandbox",
+            )
+        )
+    if any(result.logs_truncated for result in sandbox_results):
+        findings.append(
+            Finding(
+                category="sandbox_log_truncated",
+                severity=Severity.HIGH,
+                summary="A sandbox log was too large to read in full; later behavior was not checked",
+                source="sandbox",
+            )
+        )
+    return findings
 
 
 def _apply_report_policy(report, policy: ScanPolicy, roots: list[Path]) -> None:

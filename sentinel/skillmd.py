@@ -16,7 +16,7 @@ FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n?(.*)", re.DOTALL)
 FRONTMATTER_OPEN_RE = re.compile(r"\A---\s*(?:\n|$)")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
-SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl"}
+SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl", ".ps1", ".bat", ".cmd"}
 
 USAGE_HEADING_RE = re.compile(r"^#{1,6}\s*(usage|examples?)\b", re.IGNORECASE)
 FENCED_CODE_RE = re.compile(r"(?:```|~~~)(?:[\w+-]*)\n(.*?)(?:```|~~~)", re.DOTALL)
@@ -689,7 +689,7 @@ def discover_bundled_files(
             continue
         is_executable = bool(path.stat().st_mode & 0o111)
         file_has_shebang = has_shebang(path)
-        is_script = path.suffix in SCRIPT_EXTENSIONS or is_executable or file_has_shebang
+        is_script = path.suffix.lower() in SCRIPT_EXTENSIONS or is_executable or file_has_shebang
         hidden_leaf = path.name.startswith(".")
         if hidden_leaf:
             if is_known_secret_dotfile(path.name):

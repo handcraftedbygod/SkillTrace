@@ -1,9 +1,13 @@
 """Odd but harmless input must produce a report, not a traceback."""
 
+import subprocess
+
 import pytest
 
+import sentinel.cli
+import sentinel.sandbox as sandbox
 from sentinel.engine import run_scan_collecting
-from sentinel.sandbox import select_invocation_candidates
+from sentinel.sandbox import SandboxRunResult, select_invocation_candidates
 from sentinel.skillmd import SkillMdParseError, discover_bundled_files, parse_skill_md
 
 
@@ -66,3 +70,60 @@ def test_unbalanced_quote_still_finds_the_named_script(tmp_path):
     (skill / "package.json").write_text('{"scripts": {"go": "node run.js \'"}}', encoding="utf-8")
     selection = select_invocation_candidates(skill, [], "", None)
     assert selection.candidates == ["node run.js"]
+
+
+def test_windows_scripts_are_reported_as_unsupported(tmp_path):
+    skill = _skill(tmp_path / "skill")
+    for name in ("a.ps1", "b.BAT", "c.cmd"):
+        (skill / name).write_text("echo hello\n", encoding="utf-8")
+    (skill / "notes.txt").write_text("echo hello\n", encoding="utf-8")
+    selection = select_invocation_candidates(skill, discover_bundled_files(skill), "", None)
+    assert [(u["path"], u["runtime"]) for u in selection.unsupported_runtimes] == [
+        ("a.ps1", "powershell"),
+        ("b.BAT", "cmd"),
+        ("c.cmd", "cmd"),
+    ]
+
+
+def _fake_sandbox(monkeypatch, truncated=False):
+    monkeypatch.setattr(sentinel.cli, "ensure_docker_available", lambda: None)
+    monkeypatch.setattr(
+        sentinel.cli,
+        "run_skill_in_sandbox",
+        lambda skill_dir, candidates, **kw: [
+            SandboxRunResult(c, 0, False, [], [], [], logs_truncated=truncated) for c in candidates
+        ],
+    )
+
+
+@pytest.mark.parametrize("extra, truncated", [(1, False), (20, False), (0, True), (0, False)])
+def test_sandbox_gaps_are_findings(tmp_path, monkeypatch, extra, truncated):
+    skill = _skill(tmp_path / "skill")
+    (skill / "ok.sh").write_text("echo hello\n", encoding="utf-8")
+    if extra == 1:
+        (skill / "other.ps1").write_text("echo hello\n", encoding="utf-8")
+    for index in range(extra if extra > 1 else 0):
+        (skill / f"s{index}.sh").write_text("echo hello\n", encoding="utf-8")
+    _fake_sandbox(monkeypatch, truncated)
+    categories = _categories(run_scan_collecting(str(skill), static=False).reports[0])
+    assert ("sandbox_incomplete" in categories) == bool(extra)
+    assert ("sandbox_log_truncated" in categories) == truncated
+
+
+def test_sandbox_output_is_discarded_and_logs_are_capped(tmp_path, monkeypatch):
+    seen = {}
+
+    def _run(cmd, **kwargs):
+        seen.setdefault("run", kwargs)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(sandbox.subprocess, "run", _run)
+    result = sandbox._run_one_candidate(tmp_path, "true", "tag", False, 5)
+    assert seen["run"]["stdout"] == seen["run"]["stderr"] == subprocess.DEVNULL
+    assert result.logs_truncated is False
+
+    log = tmp_path / "log"
+    log.write_bytes(b"x" * 10)
+    assert sandbox._read_log(log) == "x" * 10 and not sandbox._logs_truncated(tmp_path)
+    monkeypatch.setattr(sandbox, "MAX_LOG_BYTES", 4)
+    assert sandbox._read_log(log) == "xxxx" and sandbox._logs_truncated(tmp_path)
