@@ -86,7 +86,7 @@ runs:
       shell: bash
       # Install from the action's own checked-out tree, so the SkillTrace
       # version always matches the ref this action was pinned to
-      # (uses: handcraftedbygod/SkillTrace@v1 / @<sha> / @main) instead of
+      # (uses: handcraftedbygod/SkillTrace@v0 / @<sha> / @main) instead of
       # silently pulling main regardless. action_path is quoted via env for
       # the same injection reason as the Scan step below.
       env:

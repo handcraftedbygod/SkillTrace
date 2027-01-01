@@ -328,7 +328,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: handcraftedbygod/SkillTrace@v1
+      - uses: handcraftedbygod/SkillTrace@v0
         with:
           path: .
           fail-threshold: high
@@ -345,7 +345,7 @@ It runs `skilltrace scan`, fails the build above `fail-threshold`, and uploads a
 
 ```yaml
 - repo: https://github.com/handcraftedbygod/SkillTrace
-  rev: v1
+  rev: v0.2.0
   hooks:
     - id: skilltrace
 ```
