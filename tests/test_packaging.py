@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tarfile
@@ -86,3 +87,9 @@ def test_built_wheel_and_sdist_contents(tmp_path):
     assert any(name.endswith("docker/Dockerfile") for name in sdist_names)
     assert not any("/benchmarks/" in name or name.endswith("/benchmarks") for name in sdist_names)
     assert not any("/tests/" in name for name in sdist_names)
+
+
+def test_action_runs_python_in_isolated_mode():
+    action = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
+    calls = re.findall(r"\bpython3? +(\S+)", action)
+    assert calls and set(calls) == {"-I"}

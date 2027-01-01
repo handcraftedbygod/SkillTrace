@@ -78,7 +78,7 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
       with:
         python-version: "3.12"
 
@@ -86,7 +86,7 @@ runs:
       shell: bash
       # Install from the action's own checked-out tree, so the SkillTrace
       # version always matches the ref this action was pinned to
-      # (uses: handcraftedbygod/SkillTrace@v1 / @<sha> / @main) instead of
+      # (uses: handcraftedbygod/SkillTrace@v0 / @<sha> / @main) instead of
       # silently pulling main regardless. action_path is quoted via env for
       # the same injection reason as the Scan step below.
       env:
@@ -151,7 +151,7 @@ runs:
         INPUT_COMPARE_TO: ${{ steps.baseline.outputs.compare_to }}
       run: |
         if [ -s "$INPUT_REPORT_FILE" ]; then
-          python -m sentinel.pr_comment \
+          python -I -m sentinel.pr_comment \
             --report "$INPUT_REPORT_FILE" \
             --markdown skilltrace-pr.md \
             --compare-to "$INPUT_COMPARE_TO" \
@@ -171,7 +171,7 @@ runs:
     - name: Upload SARIF to code scanning
       if: ${{ always() && inputs.upload-sarif == 'true' }}
       continue-on-error: true
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
       with:
         sarif_file: ${{ inputs.sarif-file }}
         category: ${{ inputs.sarif-category }}
@@ -191,7 +191,7 @@ runs:
           echo "No SkillTrace PR comment was generated."
           exit 0
         fi
-        python -m sentinel.pr_comment \
+        python -I -m sentinel.pr_comment \
           --report "$INPUT_REPORT_FILE" \
           --markdown skilltrace-pr.md \
           --compare-to "$INPUT_COMPARE_TO" \
@@ -202,7 +202,7 @@ runs:
 
     - name: Upload SARIF as an artifact
       if: ${{ always() }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: skilltrace-sarif
         path: ${{ inputs.sarif-file }}
