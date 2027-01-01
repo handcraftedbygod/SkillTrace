@@ -11,6 +11,7 @@ import pytest
 from sentinel.cli import main
 from sentinel.engine import run_scan_collecting
 from sentinel.mcp_server import _check_policy
+from sentinel.skillmd import discover_skill_directories, linked_skill_directories
 
 GRANT = "frontmatter_broad_tool_grant"
 CONFIG = f"suppressions:\n  - rule: {GRANT}\n    reason: test waiver\n"
@@ -81,3 +82,48 @@ def test_pre_commit_ignores_config_shipped_inside_a_skill(tmp_path, elsewhere):
     (skill / ".skilltrace.yml").write_text(CONFIG + "fail_on: critical\n", encoding="utf-8")
     argv = ["pre-commit", str(skill / "SKILL.md"), "--fail-threshold", "medium", "--quiet"]
     assert main(argv) == 1
+
+
+def test_skipped_test_skills_are_named_unless_referenced(tmp_path, elsewhere):
+    root = tmp_path / "repo"
+    _skill(root / "skills" / "one", tools="Read")
+    _skill(root / "tests" / "demo")
+    run = run_scan_collecting(str(root))
+    assert [r.skill_name for r in run.reports] == ["one"]
+    note = [f for f in run.reports[0].findings if f.category == "skill_folders_not_scanned"]
+    assert len(note) == 1 and "tests/demo" in note[0].summary
+
+    _skill(root / "skills" / "one", body="Then follow ../../tests/demo/SKILL.md.", tools="Read")
+    run = run_scan_collecting(str(root))
+    assert {r.skill_name for r in run.reports} == {"one", "demo"}
+    assert "skill_folders_not_scanned" not in _categories(run)
+    assert GRANT in _categories(run)
+
+
+def test_ordinary_words_do_not_pull_in_test_folders(tmp_path):
+    _skill(tmp_path / "one", body="Run the tests and check the spec.")
+    _skill(tmp_path / "tests")
+    assert discover_skill_directories(tmp_path) == [tmp_path / "one"]
+
+
+def test_symlinked_skill_folder_is_reported_not_followed(tmp_path, elsewhere):
+    outside = _skill(tmp_path / "shared" / "linked")
+    root = tmp_path / "root"
+    _skill(root / "real", tools="Read")
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need privileges on this host")
+    run = run_scan_collecting(str(root))
+    assert [r.skill_name for r in run.reports] == ["real"]
+    assert "linked" in next(
+        f.summary for f in run.reports[0].findings if f.category == "skill_folders_not_scanned"
+    )
+
+
+def test_linked_directories_ignore_real_and_already_scanned_folders(tmp_path, monkeypatch):
+    skill = _skill(tmp_path / "linked")
+    assert linked_skill_directories(tmp_path, []) == []
+    monkeypatch.setattr(type(skill), "is_symlink", lambda self: self == skill)
+    assert linked_skill_directories(tmp_path, []) == [skill]
+    assert linked_skill_directories(tmp_path, [skill]) == []

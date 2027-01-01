@@ -98,6 +98,7 @@ from sentinel.skillmd import (
     discover_bundled_files,
     discover_skill_directories,
     is_rule_directory,
+    linked_skill_directories,
     parse_rule_directory,
     parse_skill_md,
     skill_metadata_from_unparsed_frontmatter,
@@ -589,9 +590,14 @@ def _run_scan(args: argparse.Namespace) -> int:
         # Some are collections - one repo bundling many skills, each in its own
         # subdirectory, with no root SKILL.md at all - see
         # skillmd.discover_skill_directories.
-        skill_dirs = discover_skill_directories(source_dir)
+        skipped_dirs: list[Path] = []
+        skill_dirs = discover_skill_directories(source_dir, skipped=skipped_dirs)
+        linked_dirs = linked_skill_directories(source_dir, skill_dirs)
         all_skill_dirs = list(skill_dirs)
         if ignore_paths:
+            linked_dirs = [
+                d for d in linked_dirs if not path_is_ignored(d, ignore_paths, ignore_roots)
+            ]
             skill_dirs = [
                 skill_dir
                 for skill_dir in skill_dirs
@@ -1045,6 +1051,27 @@ def _run_scan(args: argparse.Namespace) -> int:
                     severity=Severity.MEDIUM,
                     summary=message,
                     source=str(ignored_configs[0]),
+                )
+            )
+        # A raw directory scan already reads the test folders, so only linked ones are missed there.
+        unscanned = linked_dirs + ([] if raw_directory_scan else [
+            d for d in skipped_dirs if not path_is_ignored(d, ignore_paths, ignore_roots)
+        ])
+        if unscanned:
+            shown = ", ".join(d.relative_to(source_dir).as_posix() for d in unscanned[:3])
+            more = f" and {len(unscanned) - 3} more" if len(unscanned) > 3 else ""
+            message = (
+                f"{len(unscanned)} skill folder(s) not scanned (test/fixture directory or "
+                f"symlink): {shown}{more}. Scan them directly to check them"
+            )
+            if emit_output:
+                print_warning(stderr_console, message)
+            notes.append(
+                Finding(
+                    category="skill_folders_not_scanned",
+                    severity=Severity.LOW,
+                    summary=message,
+                    source="cli",
                 )
             )
         if reports and notes:

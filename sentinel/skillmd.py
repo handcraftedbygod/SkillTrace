@@ -503,13 +503,35 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
     )
 
 
-def discover_skill_directories(root: Path) -> list[Path]:
+def _mentions(text: str, relative: str) -> bool:
+    # A bare "tests" would match ordinary prose, so a top-level folder needs the file name too.
+    needle = relative if "/" in relative else f"{relative}/SKILL.md"
+    return re.search(rf"{re.escape(needle)}(?![\w-])", text) is not None
+
+
+def linked_skill_directories(root: Path, found: list[Path]) -> list[Path]:
+    """Direct entries of root that are symlinked skill folders the walk did not reach."""
+    scanned = {path.resolve() for path in found}
+    linked = []
+    try:
+        for entry in sorted(root.iterdir()):
+            if entry.is_symlink() and entry.is_dir() and find_skill_md_file(entry) is not None:
+                if entry.resolve() not in scanned:
+                    linked.append(entry)
+    except OSError:
+        pass
+    return linked
+
+
+def discover_skill_directories(root: Path, skipped: list[Path] | None = None) -> list[Path]:
     """Find every directory under root that directly contains a SKILL.md
     (case-insensitive), skipping hidden/dot directories - except the known
     agent-tool skill-install conventions (KNOWN_SKILL_INSTALL_DIRS), which are
     real installed-skill locations, not VCS/CI/build-artifact noise - and
     skipping conventional test-scaffolding directories (TEST_SCAFFOLDING_DIR_NAMES),
-    which hold some other project's own test fixtures, not real skills.
+    which hold some other project's own test fixtures, not real skills. One of
+    those is still returned when another SKILL.md refers to it; the rest are
+    appended to `skipped`.
 
     Also returns Cursor/Claude/Grok rule directories (`.cursor/rules/`,
     `.claude/rules/`, `.grok/rules/`) and agent-layout dirs that ship hooks
@@ -522,21 +544,45 @@ def discover_skill_directories(root: Path) -> list[Path]:
     invisible to the scanner entirely.
     """
     found = []
+    scaffolding = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             d
             for d in dirnames
-            if (not d.startswith(".") or d in KNOWN_SKILL_INSTALL_DIRS)
-            and d.lower() not in TEST_SCAFFOLDING_DIR_NAMES
+            if not d.startswith(".") or d in KNOWN_SKILL_INSTALL_DIRS
         ]
         current = Path(dirpath)
-        if any(f.lower() == "skill.md" for f in filenames):
+        has_skill_md = any(f.lower() == "skill.md" for f in filenames)
+        if any(p.lower() in TEST_SCAFFOLDING_DIR_NAMES for p in current.relative_to(root).parts):
+            if has_skill_md:
+                scaffolding.append(current)
+            continue
+        if has_skill_md:
             found.append(current)
             continue
         parent_name = current.parent.name if current.parent != current else ""
         under_agent_dir = current.name in KNOWN_SKILL_INSTALL_DIRS or parent_name in KNOWN_SKILL_INSTALL_DIRS
         if under_agent_dir and is_rule_directory(current):
             found.append(current)
+    scaffolding = [d for d in scaffolding if not any(d.is_relative_to(f) for f in found)]
+    for skill_dir in found:  # grows while iterating, so references are followed transitively
+        skill_md = find_skill_md_file(skill_dir)
+        if not scaffolding or skill_md is None:
+            continue
+        try:
+            text = skill_md.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+        except OSError:
+            continue
+        for candidate in list(scaffolding):
+            names = {
+                candidate.relative_to(root).as_posix(),
+                Path(os.path.relpath(candidate, skill_dir)).as_posix(),
+            }
+            if any(_mentions(text, name) for name in names):
+                scaffolding.remove(candidate)
+                found.append(candidate)
+    if skipped is not None:
+        skipped.extend(sorted(scaffolding))
     # Keep discovery stable and unique.
     unique = []
     seen = set()
