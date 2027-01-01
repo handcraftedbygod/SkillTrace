@@ -12,7 +12,7 @@ labels: bug
 **Repro**
 - Command run (e.g. `skilltrace scan ./my-skill --json`):
 - Skill or repo scanned (link if public, or attach a minimal reproducing `SKILL.md`):
-- `skilltrace --version` / commit, OS, Docker version if the sandbox was involved:
+- version from `pip show skilltrace` / commit, OS, Docker version if the sandbox was involved:
 
 **Report output**
 Paste the relevant finding(s) or error, or attach the full `--json`/`--html` report.

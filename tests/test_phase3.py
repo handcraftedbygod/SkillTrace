@@ -7,10 +7,14 @@ import json
 import os
 import py_compile
 import stat
+import subprocess
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
+from benchmarks.run import run_benchmark
 from sentinel.artifacts import scan_artifacts
 from sentinel.cli import main
 from sentinel.findings import Finding, Severity
@@ -291,7 +295,10 @@ def test_symlink_escape_is_flagged(tmp_path):
     skill = _write_skill(tmp_path / "skill")
     outside = tmp_path / "outside.txt"
     outside.write_text("secret\n", encoding="utf-8")
-    (skill / "notes.md").symlink_to(outside)
+    try:
+        (skill / "notes.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("this OS refuses to create symlinks")
     findings = run_heuristics(skill)
     assert any(f.category == "symlink_escape" for f in findings)
 
@@ -497,3 +504,21 @@ def test_clean_inline_fixture_stays_clean(tmp_path):
     (skill / "notes.txt").write_text("ordinary notes\n", encoding="utf-8")
     findings = run_heuristics(skill)
     assert findings == [], f"expected a clean skill, got: {findings}"
+
+
+def test_benchmark_skips_a_fixture_when_the_os_refuses_symlinks(tmp_path, monkeypatch):
+    skill = _write_skill(tmp_path / "skill")
+    (skill / "alias.txt").write_text("real.txt", encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    fixture = {"id": "linked", "path": str(skill), "label": "benign", "category": "x", "description": "x"}
+    manifest.write_text(json.dumps({"fixtures": [fixture]}), encoding="utf-8")
+
+    def refuse(self, target):
+        raise OSError("refused")
+
+    listing = subprocess.CompletedProcess([], 0, stdout="120000 0 0\talias.txt\n")
+    monkeypatch.setattr("benchmarks.run.subprocess.run", lambda *args, **kwargs: listing)
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    payload = run_benchmark(manifest_path=manifest)
+    assert payload["skipped"] == ["linked"]
+    assert payload["metrics"]["n"] == 0
