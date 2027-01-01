@@ -9,4 +9,4 @@ labels: bug
 
 **Why it is harmless**
 
-**Repro** (command, `skilltrace --version`, OS, and a public link to the skill or the smallest `SKILL.md` that shows it. Remove any secrets.)
+**Repro** (command, version from `pip show skilltrace`, OS, and a public link to the skill or the smallest `SKILL.md` that shows it. Remove any secrets.)
