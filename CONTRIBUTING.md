@@ -53,7 +53,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The unit tests run without Docker or an LLM API key. CI also builds and runs the real sandbox against known fixtures in `examples/` (the `sandbox-integration` job in `.github/workflows/ci.yml`).
+The unit tests run without Docker or a live LLM API key. CI also builds and runs the real sandbox against known fixtures in `examples/` (the `sandbox-integration` job in `.github/workflows/ci.yml`).
 
 ## Reporting a security issue
 
