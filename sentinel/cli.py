@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import tempfile
 import time
@@ -33,8 +34,9 @@ from sentinel.console import (
     print_warning,
     print_welcome,
 )
+from sentinel.fileio import read_text_bounded
 from sentinel.findings import Confidence, Finding, Severity
-from sentinel.heuristics import run_heuristics
+from sentinel.heuristics import HOOK_CONFIG_FILENAMES, run_heuristics
 from sentinel.report import (
     build_report,
     compare_to_prior,
@@ -91,6 +93,8 @@ from sentinel.semantic_review import (
     review_skill_instructions,
 )
 from sentinel.skillmd import (
+    ONLY_FILES,
+    TEST_SCAFFOLDING_DIR_NAMES,
     SkillMdNotFoundError,
     SkillMdParseError,
     SkillMetadata,
@@ -620,6 +624,7 @@ def _run_scan(args: argparse.Namespace) -> int:
 
         reports = []
         outside_report = None
+        unread_files: list[str] = []
         had_parse_error = False
         total = len(skill_dirs)
         total_files_scanned = 0
@@ -1003,20 +1008,15 @@ def _run_scan(args: argparse.Namespace) -> int:
             # Root scripts, READMEs, hooks and MCP configs of a collection belong to no
             # skill folder, so they get one static-only unit of their own.
             if reports and source_dir not in skill_dirs:
-                outside_report = _scan_outside_skills(
+                outside_report, unread_files = _scan_outside_skills(
                     source_dir,
                     all_skill_dirs + skipped_dirs,
                     ignore_paths,
                     ignore_roots,
                     remote_source,
                 )
-                if outside_report is not None:
-                    if policy is not None:
-                        _apply_report_policy(outside_report, policy, ignore_roots)
-                    if outside_report.findings:
-                        reports.append(outside_report)
-                    else:
-                        outside_report = None
+                if outside_report is not None and policy is not None:
+                    _apply_report_policy(outside_report, policy, ignore_roots)
 
             if getattr(args, "inspect_mcp", False) and reports and source_dir not in skill_dirs:
                 extra_mcp, extra_cov = inspect_skill_mcp(source_dir)
@@ -1054,6 +1054,13 @@ def _run_scan(args: argparse.Namespace) -> int:
                     for report in reports:
                         report.risk_score, report.risk_level = compute_risk(report.findings)
 
+        # Added after correlation, which compares skills with each other.
+        if outside_report is not None:
+            if outside_report.findings:
+                reports.append(outside_report)
+            else:
+                outside_report = None
+
         notes: list[Finding] = []
         if ignored_configs:
             names = ", ".join(str(path) for path in ignored_configs)
@@ -1074,13 +1081,23 @@ def _run_scan(args: argparse.Namespace) -> int:
         unscanned = linked_dirs + ([] if raw_directory_scan else [
             d for d in skipped_dirs if not path_is_ignored(d, ignore_paths, ignore_roots)
         ])
+        gaps = []
         if unscanned:
             shown = ", ".join(d.relative_to(source_dir).as_posix() for d in unscanned[:3])
             more = f" and {len(unscanned) - 3} more" if len(unscanned) > 3 else ""
-            message = (
+            gaps.append(
                 f"{len(unscanned)} skill folder(s) not scanned (test/fixture directory or "
                 f"symlink): {shown}{more}. Scan them directly to check them"
             )
+        if unread_files:
+            more = f" and {len(unread_files) - 3} more" if len(unread_files) > 3 else ""
+            gaps.append(
+                f"{len(unread_files)} file(s) outside skill folders not read (only top-level "
+                "files, files named by a README or SKILL.md, and hook, MCP and agent configs "
+                f"are): {', '.join(unread_files[:3])}{more}"
+            )
+        if gaps:
+            message = ". ".join(gaps)
             if emit_output:
                 print_warning(stderr_console, message)
             notes.append(
@@ -1344,15 +1361,88 @@ def _count_ignored_files(
     return count
 
 
+# Folders an editor, agent or git runs things from without being asked.
+_AUTO_RUN_DIR_NAMES = {
+    ".claude", ".claude-plugin", ".codex", ".cursor", ".gemini", ".grok",
+    ".husky", ".vscode", ".devcontainer", "hooks",
+}
+_BUILD_DIR_NAMES = {"build", "dist", "target", "venv", ".venv", ".tox"}
+_REFERRER_SUFFIXES = {".sh", ".ps1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts"}
+_PATH_TOKEN_RE = re.compile(r"[\w.\-]+(?:[/\\][\w.\-]+)+")
+
+
+def _named_paths(source_dir: Path, skill_dirs: list[Path]) -> set[str]:
+    """Paths written in the READMEs, SKILL.md files and top-level scripts."""
+    referrers = [d / "SKILL.md" for d in skill_dirs]
+    referrers += [
+        p
+        for p in source_dir.iterdir()
+        if p.name.lower().startswith("readme")
+        or p.suffix.lower() in _REFERRER_SUFFIXES
+        or p.name in {"package.json", "Makefile"}
+    ]
+    named: set[str] = set()
+    for referrer in referrers:
+        if referrer.is_symlink() or not referrer.is_file():
+            continue
+        text, _finding, _truncated = read_text_bounded(referrer)
+        for token in _PATH_TOKEN_RE.findall(text or ""):
+            token = token.replace("\\", "/").rstrip(".")
+            for base in (source_dir, referrer.parent):
+                named.add(os.path.normpath(os.path.join(base, token)))
+    return named
+
+
+def _outside_scope(source_dir: Path, skill_dirs: list[Path]) -> tuple[set[str], list[str]]:
+    """Split the files no skill folder contains into (to read, not read)."""
+    excluded = set(skill_dirs)
+    named = _named_paths(source_dir, skill_dirs)
+    read: set[str] = set()
+    unread: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(source_dir):
+        current = Path(dirpath)
+        parts = current.relative_to(source_dir).parts
+        links = [d for d in dirnames if (current / d).is_symlink()]
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if current / d not in excluded and d not in {"node_modules", "__pycache__"}
+        )
+        skipped = any(
+            p.lower() in TEST_SCAFFOLDING_DIR_NAMES | _BUILD_DIR_NAMES for p in parts
+        )
+        for name in sorted(filenames) + links:
+            path = current / name
+            key = os.path.normpath(path)
+            relative = path.relative_to(source_dir).as_posix()
+            if ".git" in parts:
+                if relative == ".git/config" or relative.startswith(".git/hooks/"):
+                    read.add(key)
+            elif key in named or (
+                not skipped
+                and (
+                    not parts
+                    or name in links
+                    or name in HOOK_CONFIG_FILENAMES
+                    or (name.lower().endswith(".json") and "mcp" in name.lower())
+                    or any(p in _AUTO_RUN_DIR_NAMES for p in parts)
+                )
+            ):
+                read.add(key)
+            else:
+                unread.append(relative)
+    return read, unread
+
+
 def _scan_outside_skills(source_dir, skill_dirs, ignore_paths, ignore_roots, remote_source):
-    """Static report for the files of a collection that no skill folder contains."""
-    excluded = [d.resolve() for d in skill_dirs]
-    # Earlier reports quote their own findings; only trusted when scanning the project we run in.
-    own_reports = (
-        (Path.cwd() / ".skilltrace" / "reports").resolve()
-        if source_dir.resolve() == Path.cwd().resolve()
-        else None
-    )
+    """Static report for a collection's own files, plus the names of those not read."""
+    read, unread = _outside_scope(source_dir, skill_dirs)
+    if ignore_paths:
+        unread = [
+            name
+            for name in unread
+            if not path_is_ignored(source_dir / name, ignore_paths, ignore_roots)
+        ]
     metadata = SkillMetadata(
         name=f"{source_dir.name} (files outside skill folders)",
         description=None,
@@ -1365,30 +1455,33 @@ def _scan_outside_skills(source_dir, skill_dirs, ignore_paths, ignore_roots, rem
         path=source_dir,
     )
 
-    def _in_skill(source: str) -> bool:
-        try:
-            resolved = Path(source).resolve()
-        except (OSError, ValueError):
-            return False
-        if resolved.parent == own_reports and resolved.name.startswith("skilltrace-scan-"):
+    def _out_of_scope(source: str) -> bool:
+        # Archive findings use "relative/path:member" rather than an absolute path.
+        path = Path(source)
+        if not path.is_absolute():
+            path = source_dir / source.split(":")[0]
+        key = os.path.normpath(path)
+        if any(Path(key).is_relative_to(d) for d in skill_dirs):
             return True
-        return any(resolved.is_relative_to(d) for d in excluded)
+        return os.path.isfile(key) and key not in read
 
-    # ponytail: rereads the skill folders and drops their findings; give run_heuristics
-    # an exclude list if large collections get slow.
+    token = ONLY_FILES.set(frozenset(read))
     try:
         findings = [
             finding
             for finding in run_heuristics(
                 source_dir, metadata, ignore_paths=ignore_paths, ignore_roots=ignore_roots
             )
-            if not _in_skill(finding.source)
+            if not _out_of_scope(finding.source)
         ]
     except Exception as exc:
-        return _failed_report(source_dir, metadata, [], exc, remote_source)
-    if not findings:
-        return None
-    return build_report(source_dir, metadata, findings, None, [], source=remote_source)
+        return _failed_report(source_dir, metadata, [], exc, remote_source), unread
+    finally:
+        ONLY_FILES.reset(token)
+    report = None
+    if findings:
+        report = build_report(source_dir, metadata, findings, None, [], source=remote_source)
+    return report, unread
 
 
 def _sandbox_gap_findings(selection, sandbox_results) -> list[Finding]:
