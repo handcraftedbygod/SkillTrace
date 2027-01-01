@@ -1199,10 +1199,9 @@ def _join_with_and(items: list[str], limit: int = 4) -> str:
 
 
 _RISK_LEVEL_VERDICT = {
-    Severity.LOW: "this skill looks safe to use",
-    Severity.MEDIUM: "worth a human look before you trust this skill, but nothing found should block normal use",
-    Severity.HIGH: "review these findings before trusting this skill with real data or credentials - not "
-    "confirmed safe to use",
+    Severity.LOW: "only minor issues were found in what was checked",
+    Severity.MEDIUM: "worth a human look before you trust this skill",
+    Severity.HIGH: "review these findings before trusting this skill with real data or credentials",
     Severity.CRITICAL: "do not use this skill until these findings have been investigated",
 }
 
@@ -1253,20 +1252,102 @@ def _dynamic_sections_unchecked_note(report: Report) -> str:
     return NOT_CHECKED_NO_ENTRYPOINT if sandbox_had_no_entrypoint(report) else NOT_CHECKED_STATIC_ONLY
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _sentence(text: str) -> str:
+    return f"{text[0].upper()}{text[1:]}."
+
+
+def _unrun_script_count(coverage: dict) -> int:
+    return coverage.get("bundled_scripts_considered", 0) + len(coverage.get("scripts_skipped") or [])
+
+
+def _clean_summary(report: Report) -> str:
+    """What was actually checked, for a report with no real findings."""
+    if report.sandbox_ran:
+        ran = report.coverage.get("scripts_executed") or report.invocations
+        what = _count(len(ran), "command") if ran else "the skill"
+        return f"Ran {what} in the sandbox; neither that nor the static checks showed anything concerning."
+    scripts = _unrun_script_count(report.coverage)
+    no_entrypoint = sandbox_had_no_entrypoint(report)
+    if scripts:
+        text = f"Static checks found nothing, but {_count(scripts, 'script')} {'was' if scripts == 1 else 'were'} not run."
+        if not no_entrypoint:
+            text += f" Rerun without --static (needs Docker) to run {'it' if scripts == 1 else 'them'} in the sandbox."
+        return text
+    if report.invocations:
+        commands = len(report.invocations)
+        return (
+            f"Static checks found nothing, but {_count(commands, 'command')} from the skill "
+            f"{'was' if commands == 1 else 'were'} not run."
+        )
+    if "bundled_scripts_considered" in report.coverage:
+        method = "pattern rules and semantic review" if report.semantic_review_ran else "pattern rules"
+        return f"There are no scripts to run: only the instructions were checked by {method}, and nothing was found."
+    return "Static checks found nothing; nothing was run in the sandbox."
+
+
+def _partial_note(report: Report) -> str:
+    coverage = report.coverage
+    unsupported = len(coverage.get("unsupported_runtimes") or [])
+    truncated = len(coverage.get("scripts_truncated") or [])
+    gaps = []
+    if truncated:
+        gaps.append(f"{_count(truncated, 'command')} over the run limit")
+    if unsupported:
+        gaps.append(f"{_count(unsupported, 'script')} in an unsupported runtime")
+    if gaps:
+        return f" Coverage was partial: {_join_with_and(gaps)}."
+    return " Coverage was partial, so some content was not checked." if coverage.get("partial") else ""
+
+
 def risk_guidance(report: Report) -> str:
-    """One line naming what actually drove the risk verdict and stating,
-    plainly, whether the skill looks safe to use - a bare "MEDIUM (3)" or an
-    unlabeled findings table leaves the reader to work both of those out for
-    themselves."""
-    if not report.findings:
-        return "No concerning behavior found - this skill looks safe to use."
+    """One line naming what drove the verdict, without claiming more than was
+    checked."""
     real_findings = [f for f in report.findings if f.category not in DIAGNOSTIC_CATEGORIES]
-    if not real_findings:
-        categories = sorted({f.category for f in report.findings})
-        explanations = [DIAGNOSTIC_EXPLANATIONS.get(c, "coverage was limited") for c in categories]
-        verdict = _RISK_LEVEL_VERDICT[report.risk_level]
-        return f"No malicious behavior found - {'; '.join(explanations)}. {verdict[0].upper()}{verdict[1:]}."
-    return f"Flagged for {_labels_for(real_findings)} - {_RISK_LEVEL_VERDICT[report.risk_level]}."
+    if real_findings:
+        text = f"Flagged for {_labels_for(real_findings)} - {_RISK_LEVEL_VERDICT[report.risk_level]}."
+        return text + _partial_note(report)
+    categories = sorted({f.category for f in report.findings} - {"sandbox_not_attempted"})
+    if categories:
+        explanations = "; ".join(DIAGNOSTIC_EXPLANATIONS.get(c, "coverage was limited") for c in categories)
+        text = f"Nothing concerning was flagged, but {explanations}."
+        if not report.sandbox_ran:
+            text = f"{_clean_summary(report)} {text}"
+    else:
+        text = _clean_summary(report)
+    if report.findings:
+        text += f" {_sentence(_RISK_LEVEL_VERDICT[report.risk_level])}"
+    if report.suppressed_count:
+        text += f" {_count(report.suppressed_count, 'finding')} suppressed by policy."
+    return text + _partial_note(report)
+
+
+def collection_guidance(reports: list[Report]) -> str:
+    """risk_guidance() for a multi-skill summary: one clean skill must not
+    speak for the others."""
+    worst = collection_risk(reports)
+    if len(reports) == 1 or any(f.category != "sandbox_not_attempted" for f in worst.findings):
+        text = risk_guidance(worst)
+    else:
+        text = f"Nothing concerning was flagged across {len(reports)} skills."
+        not_run = [r for r in reports if not r.sandbox_ran]
+        if not_run:
+            scripts = sum(_unrun_script_count(r.coverage) for r in not_run)
+            text += (
+                f" Nothing was run in the sandbox for {len(not_run)} of them "
+                f"({_count(scripts, 'script')} not run)."
+            )
+    partial = sum(1 for r in reports if _partial_note(r))
+    if partial and not _partial_note(worst):
+        text += f" Coverage was partial for {_count(partial, 'skill')}."
+    return text
+
+
+def commands_label(report: Report) -> str:
+    return "Invocations attempted" if report.sandbox_ran else "Would run in the sandbox (not run)"
 
 
 def build_report(
@@ -1359,9 +1440,9 @@ def render_markdown(report: Report) -> str:
         for warning in report.policy_warnings:
             lines.append(f"- {warning}")
         lines.append("")
-    lines.append(f"**Invocations attempted:** {', '.join(f'`{i}`' for i in report.invocations) or '(none)'}")
+    lines.append(f"**{commands_label(report)}:** {', '.join(f'`{i}`' for i in report.invocations) or '(none)'}")
     lines.append("")
-    lines.extend(_coverage_markdown(report.coverage))
+    lines.extend(_coverage_markdown(report.coverage, report.sandbox_ran))
     lines.append(
         f"**Pre-authorized tools (allowed-tools):** "
         f"{', '.join(f'`{t}`' for t in report.allowed_tools) or '(none declared)'}"
@@ -1448,30 +1529,45 @@ def render_markdown(report: Report) -> str:
     return "\n".join(lines)
 
 
-def _coverage_markdown(coverage: dict) -> list[str]:
+def _static_coverage_line(coverage: dict) -> str:
+    parts = [f"skills parsed: {coverage.get('skills_parsed', 0)}"]
+    for key, label in (
+        ("scripts_skipped", "scripts skipped"),
+        ("scripts_truncated", "scripts truncated"),
+        ("unsupported_runtimes", "unsupported runtimes"),
+    ):
+        if coverage.get(key):
+            parts.append(f"{label}: {len(coverage[key])}")
+    return f"Nothing was run in the sandbox ({', '.join(parts)})"
+
+
+def _coverage_markdown(coverage: dict, sandbox_ran: bool) -> list[str]:
     if not coverage:
         return []
     lines = ["## Coverage", ""]
-    lines.append(f"- Skills parsed: {coverage.get('skills_parsed', 0)}")
-    executed = coverage.get("scripts_executed") or []
     skipped = coverage.get("scripts_skipped") or []
     truncated = coverage.get("scripts_truncated") or []
     unsupported = coverage.get("unsupported_runtimes") or []
-    lines.append(f"- Scripts executed: {len(executed)}")
-    lines.append(f"- Scripts skipped: {len(skipped)}")
-    lines.append(f"- Scripts truncated: {len(truncated)}")
-    lines.append(f"- Unsupported runtimes: {len(unsupported)}")
-    lines.append(f"- Timeouts: {coverage.get('timeouts', 0)}")
-    if coverage.get("node_scripts_executed") is not None:
-        lines.append(f"- Node/TS scripts executed: {coverage.get('node_scripts_executed', 0)}")
-    if coverage.get("sleep_skipped") is not None:
-        lines.append(f"- Sleep-skip events: {coverage.get('sleep_skipped', 0)}")
-    if "time_accel" in coverage:
-        lines.append(f"- Time acceleration: {'on' if coverage.get('time_accel') else 'off'}")
-    if coverage.get("network_coverage") == "strace_only":
-        lines.append("- Network coverage: strace only (no DNS/TLS interception)")
-    elif coverage.get("network_coverage") == "intercepted":
-        lines.append("- Network coverage: DNS/TLS interception")
+    if not sandbox_ran:
+        lines.append(f"- {_static_coverage_line(coverage)}")
+    else:
+        lines.append(f"- Skills parsed: {coverage.get('skills_parsed', 0)}")
+        executed = coverage.get("scripts_executed") or []
+        lines.append(f"- Scripts executed: {len(executed)}")
+        lines.append(f"- Scripts skipped: {len(skipped)}")
+        lines.append(f"- Scripts truncated: {len(truncated)}")
+        lines.append(f"- Unsupported runtimes: {len(unsupported)}")
+        lines.append(f"- Timeouts: {coverage.get('timeouts', 0)}")
+        if coverage.get("node_scripts_executed") is not None:
+            lines.append(f"- Node/TS scripts executed: {coverage.get('node_scripts_executed', 0)}")
+        if coverage.get("sleep_skipped") is not None:
+            lines.append(f"- Sleep-skip events: {coverage.get('sleep_skipped', 0)}")
+        if "time_accel" in coverage:
+            lines.append(f"- Time acceleration: {'on' if coverage.get('time_accel') else 'off'}")
+        if coverage.get("network_coverage") == "strace_only":
+            lines.append("- Network coverage: strace only (no DNS/TLS interception)")
+        elif coverage.get("network_coverage") == "intercepted":
+            lines.append("- Network coverage: DNS/TLS interception")
     if coverage.get("partial"):
         lines.append("- Coverage: partial")
     if coverage.get("semantic_evidence_truncated"):
@@ -1542,7 +1638,7 @@ def render_markdown_multi(reports: list[Report]) -> str:
         f"# SkillTrace: {len(reports)} skills found in this repository\n\n"
         f"**Overall risk score:** {worst.risk_score} ({worst.risk_level.value.upper()}, driven by "
         f"{worst.skill_name or worst.skill_path})\n\n"
-        f"_{risk_guidance(worst)}_"
+        f"_{collection_guidance(reports)}_"
     )
     parts = [header]
     correlated = correlation_findings(reports)
@@ -1695,14 +1791,14 @@ def _report_body_html(report: Report) -> str:
         f'<div class="risk-badge" style="background:{risk_color}">'
         f"{report.risk_level.value.upper()} ({report.risk_score})</div>"
         f'<p class="description">{html.escape(risk_guidance(report))}</p>'
-        f'<p class="invocations">Invocations attempted: {invocations}</p>'
+        f'<p class="invocations">{commands_label(report)}: {invocations}</p>'
         f'<p class="invocations">Pre-authorized tools (allowed-tools): {allowed_tools}</p>'
-        f"{_coverage_html(report.coverage)}"
+        f"{_coverage_html(report.coverage, report.sandbox_ran)}"
         f"{''.join(sections)}"
     )
 
 
-def _coverage_html(coverage: dict) -> str:
+def _coverage_html(coverage: dict, sandbox_ran: bool) -> str:
     if not coverage:
         return ""
     items = [
@@ -1715,6 +1811,8 @@ def _coverage_html(coverage: dict) -> str:
         f"Node/TS scripts executed: {html.escape(str(coverage.get('node_scripts_executed', 0)))}",
         f"Sleep-skip events: {html.escape(str(coverage.get('sleep_skipped', 0)))}",
     ]
+    if not sandbox_ran:
+        items = [html.escape(_static_coverage_line(coverage))]
     if coverage.get("partial"):
         items.append("Coverage: partial")
     if coverage.get("semantic_evidence_truncated"):
@@ -1763,7 +1861,7 @@ def render_html_multi(reports: list[Report]) -> str:
             f'<div class="risk-badge" style="background:{SEVERITY_COLOR[worst.risk_level.value]}">'
             f"Overall: {worst.risk_level.value.upper()} ({worst.risk_score}), driven by "
             f"{html.escape(worst.skill_name or worst.skill_path)}</div>"
-            f'<p class="description">{html.escape(risk_guidance(worst))}</p>'
+            f'<p class="description">{html.escape(collection_guidance(reports))}</p>'
             f"{_severity_stats_html(reports)}"
         )
         # Worst-first, matching collection_risk's own sort key: a reviewer

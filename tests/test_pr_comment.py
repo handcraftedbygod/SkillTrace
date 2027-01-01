@@ -52,6 +52,13 @@ def test_render_pr_comment_includes_marker_verdict_and_top_findings():
     assert "hidden helper binary" in text
 
 
+def test_render_pr_comment_states_what_was_not_run_or_checked():
+    text = render_pr_comment([_report(findings=[], sandbox_ran=False, coverage={"partial": True})])
+    assert "Nothing was run in the sandbox for 1 of 1 skill(s)." in text
+    assert "Coverage was partial for 1 of 1 skill(s)." in text
+    assert "Nothing was run" not in render_pr_comment([_report(sandbox_ran=True)])
+
+
 def test_render_pr_comment_shows_compare_counts():
     report = _report(
         comparison={

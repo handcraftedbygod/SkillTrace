@@ -34,7 +34,9 @@ from sentinel.report import (
     DIAGNOSTIC_CATEGORIES,
     Report,
     ReportComparison,
+    collection_guidance,
     collection_risk,
+    commands_label,
     correlation_findings,
     risk_guidance,
     sandbox_had_no_entrypoint,
@@ -451,7 +453,7 @@ def _scan_summary_grid(report: Report) -> Table:
     grid.add_row(
         "Semantic review:", "ran" if report.semantic_review_ran else "not run (--semantic-review to enable)"
     )
-    grid.add_row("Invocations:", ", ".join(report.invocations) if report.invocations else "none attempted")
+    grid.add_row(f"{commands_label(report)}:", ", ".join(report.invocations) if report.invocations else "none")
     if report.allowed_tools:
         grid.add_row("Allowed tools:", ", ".join(report.allowed_tools))
     return grid
@@ -505,7 +507,7 @@ def print_summary_table(console: Console, reports: list[Report]) -> None:
         f"({worst.risk_level.value.upper()}, driven by {worst.skill_name or worst.skill_path})",
         style=SEVERITY_STYLE.get(worst.risk_level),
     )
-    console.print(risk_guidance(worst), style="white")
+    console.print(collection_guidance(reports), style="white")
     suppressed_total = sum(r.suppressed_count for r in reports)
     if suppressed_total:
         console.print(f"Suppressed findings: {suppressed_total}", style="dim")
