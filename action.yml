@@ -151,7 +151,7 @@ runs:
         INPUT_COMPARE_TO: ${{ steps.baseline.outputs.compare_to }}
       run: |
         if [ -s "$INPUT_REPORT_FILE" ]; then
-          python -m sentinel.pr_comment \
+          python -I -m sentinel.pr_comment \
             --report "$INPUT_REPORT_FILE" \
             --markdown skilltrace-pr.md \
             --compare-to "$INPUT_COMPARE_TO" \
@@ -191,7 +191,7 @@ runs:
           echo "No SkillTrace PR comment was generated."
           exit 0
         fi
-        python -m sentinel.pr_comment \
+        python -I -m sentinel.pr_comment \
           --report "$INPUT_REPORT_FILE" \
           --markdown skilltrace-pr.md \
           --compare-to "$INPUT_COMPARE_TO" \
