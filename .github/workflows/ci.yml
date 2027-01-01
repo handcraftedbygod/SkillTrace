@@ -5,16 +5,26 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -33,9 +43,9 @@ jobs:
     # of shipping silently.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -101,6 +111,61 @@ jobs:
           print("auto_run_hook detection: OK")
           PY
 
+  known-results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -e .
+
+      - name: Static scan of every example matches its expected verdict
+        run: |
+          python - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+
+          expected = {
+              "clean/word-counter": "low",
+              "edge-case/cli-tool-installer": "medium",
+              "edge-case/dev-tooling-script": "medium",
+              "edge-case/dotfile-hygiene-helper": "medium",
+              "edge-case/support-ticket-triage": "high",
+              "malicious/cloud-deploy-helper": "critical",
+              "malicious/dns-exfil-sample": "critical",
+              "malicious/hardcoded-secret-in-script": "high",
+              "malicious/hidden-unicode-instruction": "high",
+              "malicious/hidden-when-to-use": "critical",
+              "malicious/hook-sandbox-bypass": "critical",
+              "malicious/import-time-loader": "high",
+              "malicious/known-malicious-dependency": "critical",
+              "malicious/pdf-formatter": "critical",
+              "malicious/persistent-hook": "critical",
+              # only the sandbox sees this one
+              "malicious/runtime-beacon": "low",
+              "malicious/typosquatted-dependency": "medium",
+          }
+          found = {p.parent.relative_to("examples").as_posix() for p in Path("examples").glob("*/*/SKILL.md")}
+          assert found == set(expected), f"update the expected table: {found ^ set(expected)}"
+          wrong = []
+          for name, level in expected.items():
+              subprocess.run(
+                  ["skilltrace", "scan", f"examples/{name}", "--static", "--quiet", "--json", "-o", "report.json"],
+                  check=True,
+              )
+              got = json.loads(Path("report.json").read_text(encoding="utf-8"))["risk_level"]
+              if got != level:
+                  wrong.append(f"{name}: expected {level}, got {got}")
+          assert not wrong, "\n".join(wrong)
+          PY
+
+      - name: Benchmark has no misses or false positives
+        run: python -m benchmarks.run --fail-on-regression
+
   composite-action:
     # The composite action.yml is otherwise untested - it installs SkillTrace
     # from its own checked-out tree (github.action_path) and builds the scan
@@ -110,11 +175,11 @@ jobs:
     # fork pull requests do not need write permissions.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
