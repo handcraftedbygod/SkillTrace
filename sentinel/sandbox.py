@@ -193,7 +193,8 @@ def select_invocation_candidates(
     if invoke_cmd:
         invoke_candidates.append(invoke_cmd)
 
-    usage_examples = extract_usage_examples(skill_body)
+    # A NUL byte cannot be passed to docker as an argument.
+    usage_examples = [e for e in extract_usage_examples(skill_body) if "\x00" not in e]
     kept_usage = usage_examples[:usage_quota]
     for example in usage_examples[usage_quota:]:
         truncated.append({"candidate": example, "reason": "usage_example_quota"})
@@ -330,9 +331,14 @@ def _command_for_script(interpreter: str, relative_path: str) -> str:
 
 def _safe_skill_file(skill_dir: Path, raw: str) -> Path | None:
     text = raw.strip().strip("'\"")
-    if not text or text.startswith("-"):
+    if not text or text.startswith("-") or "\x00" in text:
         return None
     candidate = Path(text)
+    try:
+        if not (skill_dir / candidate).is_file():
+            return None
+    except (OSError, ValueError):
+        return None
     if candidate.is_absolute():
         try:
             resolved = candidate.resolve()
@@ -384,7 +390,7 @@ def _declared_entrypoint_commands(skill_dir: Path) -> list[tuple[str, str, Path]
     if package_json.is_file():
         try:
             data = json.loads(package_json.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             data = None
         if isinstance(data, dict):
             main = data.get("main")
@@ -407,7 +413,11 @@ def _declared_entrypoint_commands(skill_dir: Path) -> list[tuple[str, str, Path]
                 for value in scripts.values():
                     if not isinstance(value, str):
                         continue
-                    for token in shlex.split(value, posix=True):
+                    try:
+                        tokens = shlex.split(value, posix=True)
+                    except ValueError:  # unbalanced quote
+                        tokens = value.split()
+                    for token in tokens:
                         path = _safe_skill_file(skill_dir, token)
                         if path and path.suffix.lower() in NODE_SUFFIXES | {".py", ".sh"}:
                             _add(path)
@@ -418,7 +428,7 @@ def _declared_entrypoint_commands(skill_dir: Path) -> list[tuple[str, str, Path]
             continue
         try:
             data = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             continue
         servers = []
         if isinstance(data, dict):
@@ -1124,7 +1134,7 @@ def parse_runtime_log(path: Path) -> list[RuntimeEvent]:
             continue
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(record, dict):
             events.append(RuntimeEvent(kind=str(record.get("kind", "unknown")), raw=record))
@@ -1150,7 +1160,7 @@ def parse_mitm_log(path: Path) -> list[HttpFlow]:
             continue
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             # Tolerate a truncated last line (e.g. the container was killed on timeout).
             continue
         flows.append(
