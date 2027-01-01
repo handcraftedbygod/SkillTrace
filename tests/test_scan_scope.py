@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+import sentinel.cli
 from sentinel.cli import main
 from sentinel.engine import run_scan_collecting
 from sentinel.mcp_server import _check_policy
@@ -123,6 +124,30 @@ def test_own_saved_reports_are_not_scanned_in_the_working_directory(tmp_path, mo
     run = run_scan_collecting(".")
     assert _categories(run) == ["mcp_suspicious_launcher"]
     assert run.reports[1].findings[0].source.endswith("mcp.json")
+
+
+def test_archive_finding_inside_a_skill_is_not_repeated(tmp_path, elsewhere):
+    root = tmp_path / "repo"
+    _skill(root / "skills" / "one", tools="Read")
+    (root / "skills" / "one" / "data.zip").write_bytes(b"not a zip")
+    (root / "top.zip").write_bytes(b"not a zip")
+    run = run_scan_collecting(str(root))
+    assert [[f.source for f in r.findings] for r in run.reports] == [["data.zip"], ["top.zip"]]
+
+
+def test_outside_unit_takes_no_part_in_correlation(tmp_path, elsewhere, monkeypatch):
+    root = _collection(tmp_path / "repo")
+    _skill(root / "skills" / "two", tools="Read")
+    (root / "mcp.json").write_text("{not json", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(
+        sentinel.cli,
+        "apply_correlation",
+        lambda reports, **kw: seen.extend(r.skill_name for r in reports) or [],
+    )
+    run = run_scan_collecting(str(root))
+    assert seen == ["one", "two"]
+    assert len(run.reports) == 3
 
 
 def test_skipped_test_skills_are_named_unless_referenced(tmp_path, elsewhere):

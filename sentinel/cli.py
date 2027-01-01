@@ -990,10 +990,6 @@ def _run_scan(args: argparse.Namespace) -> int:
                 if outside_report is not None:
                     if policy is not None:
                         _apply_report_policy(outside_report, policy, ignore_roots)
-                    if outside_report.findings:
-                        reports.append(outside_report)
-                    else:
-                        outside_report = None
 
             if getattr(args, "inspect_mcp", False) and reports and source_dir not in skill_dirs:
                 extra_mcp, extra_cov = inspect_skill_mcp(source_dir)
@@ -1030,6 +1026,13 @@ def _run_scan(args: argparse.Namespace) -> int:
                             _apply_report_policy(report, policy, ignore_roots)
                     for report in reports:
                         report.risk_score, report.risk_level = compute_risk(report.findings)
+
+        # Added after correlation, which compares skills with each other.
+        if outside_report is not None:
+            if outside_report.findings:
+                reports.append(outside_report)
+            else:
+                outside_report = None
 
         notes: list[Finding] = []
         if ignored_configs:
@@ -1343,8 +1346,12 @@ def _scan_outside_skills(source_dir, skill_dirs, ignore_paths, ignore_roots, rem
     )
 
     def _in_skill(source: str) -> bool:
+        # Archive findings use "relative/path:member" rather than an absolute path.
+        path = Path(source)
+        if not path.is_absolute():
+            path = source_dir / source.split(":")[0]
         try:
-            resolved = Path(source).resolve()
+            resolved = path.resolve()
         except (OSError, ValueError):
             return False
         if resolved.parent == own_reports and resolved.name.startswith("skilltrace-scan-"):
