@@ -249,12 +249,24 @@ def discover_config_path(
     target_root: Path | None,
     cwd: Path | None = None,
     clone_root: Path | None = None,
+    trust_target: bool = True,
+    ignored: list[Path] | None = None,
 ) -> Path | None:
     """Resolve which config file to load.
 
     Remote scans never read a config from the cloned tree. Local scans look
-    at the target root, then the caller's working directory.
+    at the target root, then the caller's working directory. A file found
+    inside the target is not applied (and is appended to `ignored`) unless the
+    target is the working directory itself and `trust_target` is set.
     """
+    base = (cwd if cwd is not None else Path.cwd()).resolve()
+    target = None if remote or target_root is None else target_root.resolve()
+
+    def _from_target(path: Path) -> bool:
+        if target is None or (trust_target and target == base):
+            return False
+        return _is_relative_to(path.resolve(), target)
+
     if no_config and explicit:
         raise PolicyError("--config and --no-config cannot be used together")
     if explicit:
@@ -267,6 +279,8 @@ def discover_config_path(
                 "Refusing to load --config from inside a cloned remote repository; "
                 "pass a local config path outside the clone"
             )
+        if not trust_target and _from_target(resolved):
+            raise PolicyError("Refusing to load a config from inside the scan target")
         return resolved
     if no_config:
         return None
@@ -289,8 +303,12 @@ def discover_config_path(
             continue
         for name in CONFIG_FILENAMES:
             candidate = resolved_root / name
-            if candidate.is_file():
+            if not candidate.is_file():
+                continue
+            if not _from_target(candidate):
                 return candidate
+            if ignored is not None and candidate not in ignored:
+                ignored.append(candidate)
     return None
 
 

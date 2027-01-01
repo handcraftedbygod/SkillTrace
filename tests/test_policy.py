@@ -283,9 +283,10 @@ def test_ignore_paths_excludes_matching_files(tmp_path):
     assert not any(f["category"] == "dependency_typosquat" for f in report["findings"])
 
 
-def test_local_scan_autodiscovers_target_config(tmp_path):
+def test_local_scan_autodiscovers_target_config(tmp_path, monkeypatch):
     skill = tmp_path / "skill"
     _write_skill(skill)
+    monkeypatch.chdir(skill)
     (skill / "scripts").mkdir()
     (skill / "scripts" / "install.sh").write_text("# pip install reqeusts\n", encoding="utf-8")
     (skill / ".skilltrace.yml").write_text(

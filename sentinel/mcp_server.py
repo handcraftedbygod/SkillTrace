@@ -206,6 +206,7 @@ def _scan_skill(arguments: dict) -> dict:
         check_osv=check_osv,
         inspect_mcp=inspect_mcp,
         fail_on=fail_on,
+        trust_target_config=False,
     )
     if result.exit_code not in {0, 1} or not result.reports:
         message = result.stderr.strip() or f"scan failed with exit code {result.exit_code}"
@@ -286,6 +287,7 @@ def _check_policy(arguments: dict) -> dict:
     if not path.exists():
         return _tool_result({"error": f"path not found: {path}", "path": str(path)}, is_error=True)
     target_root = path if path.is_dir() else path.parent
+    in_target: list[Path] = []
     try:
         config_path = discover_config_path(
             explicit=None,
@@ -293,10 +295,13 @@ def _check_policy(arguments: dict) -> dict:
             remote=False,
             target_root=target_root,
             cwd=Path.cwd(),
+            ignored=in_target,
         )
     except PolicyError as exc:
         return _tool_result({"error": str(exc), "path": str(path)}, is_error=True)
 
+    if config_path is None and in_target:
+        config_path = in_target[0]
     if config_path is None:
         payload = {
             "path": str(target_root),
@@ -331,6 +336,8 @@ def _check_policy(arguments: dict) -> dict:
     payload = {
         "path": str(target_root),
         "config_path": str(config_path),
+        # scan_skill never loads a config from inside its target
+        "applied_to_scan_skill": not config_path.resolve().is_relative_to(target_root.resolve()),
         "fail_on": fail_on,
         "threshold": fail_on,
         "allowed_domains": list(policy.allowed_domains),

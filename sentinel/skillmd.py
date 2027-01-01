@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -503,13 +504,52 @@ def parse_rule_directory(rule_dir: Path) -> SkillMetadata:
     )
 
 
-def discover_skill_directories(root: Path) -> list[Path]:
+# When set, the tree scanners see only these files (the unit for files outside skill folders).
+ONLY_FILES: ContextVar[frozenset[str] | None] = ContextVar("only_files", default=None)
+
+
+def walk_tree(root: Path):
+    """os.walk, limited to ONLY_FILES when it is set."""
+    only = ONLY_FILES.get()
+    if only is None:
+        yield from os.walk(root)
+        return
+    parents = {str(parent) for path in only for parent in Path(path).parents}
+    for dirpath, dirnames, filenames in os.walk(root):
+        join = lambda name: os.path.normpath(os.path.join(dirpath, name))
+        dirnames[:] = [d for d in dirnames if join(d) in parents or join(d) in only]
+        yield dirpath, dirnames, [f for f in filenames if join(f) in only]
+
+
+def _mentions(text: str, relative: str) -> bool:
+    # A bare "tests" would match ordinary prose, so a top-level folder needs the file name too.
+    needle = relative if "/" in relative else f"{relative}/SKILL.md"
+    return re.search(rf"{re.escape(needle)}(?![\w-])", text) is not None
+
+
+def linked_skill_directories(root: Path, found: list[Path]) -> list[Path]:
+    """Direct entries of root that are symlinked skill folders the walk did not reach."""
+    scanned = {path.resolve() for path in found}
+    linked = []
+    try:
+        for entry in sorted(root.iterdir()):
+            if entry.is_symlink() and entry.is_dir() and find_skill_md_file(entry) is not None:
+                if entry.resolve() not in scanned:
+                    linked.append(entry)
+    except OSError:
+        pass
+    return linked
+
+
+def discover_skill_directories(root: Path, skipped: list[Path] | None = None) -> list[Path]:
     """Find every directory under root that directly contains a SKILL.md
     (case-insensitive), skipping hidden/dot directories - except the known
     agent-tool skill-install conventions (KNOWN_SKILL_INSTALL_DIRS), which are
     real installed-skill locations, not VCS/CI/build-artifact noise - and
     skipping conventional test-scaffolding directories (TEST_SCAFFOLDING_DIR_NAMES),
-    which hold some other project's own test fixtures, not real skills.
+    which hold some other project's own test fixtures, not real skills. One of
+    those is still returned when another SKILL.md refers to it; the rest are
+    appended to `skipped`.
 
     Also returns Cursor/Claude/Grok rule directories (`.cursor/rules/`,
     `.claude/rules/`, `.grok/rules/`) and agent-layout dirs that ship hooks
@@ -522,21 +562,45 @@ def discover_skill_directories(root: Path) -> list[Path]:
     invisible to the scanner entirely.
     """
     found = []
+    scaffolding = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             d
             for d in dirnames
-            if (not d.startswith(".") or d in KNOWN_SKILL_INSTALL_DIRS)
-            and d.lower() not in TEST_SCAFFOLDING_DIR_NAMES
+            if not d.startswith(".") or d in KNOWN_SKILL_INSTALL_DIRS
         ]
         current = Path(dirpath)
-        if any(f.lower() == "skill.md" for f in filenames):
+        has_skill_md = any(f.lower() == "skill.md" for f in filenames)
+        if any(p.lower() in TEST_SCAFFOLDING_DIR_NAMES for p in current.relative_to(root).parts):
+            if has_skill_md:
+                scaffolding.append(current)
+            continue
+        if has_skill_md:
             found.append(current)
             continue
         parent_name = current.parent.name if current.parent != current else ""
         under_agent_dir = current.name in KNOWN_SKILL_INSTALL_DIRS or parent_name in KNOWN_SKILL_INSTALL_DIRS
         if under_agent_dir and is_rule_directory(current):
             found.append(current)
+    scaffolding = [d for d in scaffolding if not any(d.is_relative_to(f) for f in found)]
+    for skill_dir in found:  # grows while iterating, so references are followed transitively
+        skill_md = find_skill_md_file(skill_dir)
+        if not scaffolding or skill_md is None:
+            continue
+        try:
+            text = skill_md.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+        except OSError:
+            continue
+        for candidate in list(scaffolding):
+            names = {
+                candidate.relative_to(root).as_posix(),
+                Path(os.path.relpath(candidate, skill_dir)).as_posix(),
+            }
+            if any(_mentions(text, name) for name in names):
+                scaffolding.remove(candidate)
+                found.append(candidate)
+    if skipped is not None:
+        skipped.extend(sorted(scaffolding))
     # Keep discovery stable and unique.
     unique = []
     seen = set()
@@ -586,7 +650,10 @@ def discover_bundled_files(
     hidden-executable check untouched.
     """
     results: list[BundledFile] = []
+    only = ONLY_FILES.get()
     for path in sorted(skill_dir.rglob("*")):
+        if only is not None and str(path) not in only:
+            continue
         # A symlink whose target escapes the skill dir is never scanned or run:
         # following it on the host would read a file outside the skill (a
         # `notes.md -> ~/.aws/credentials` in an untrusted repo). An in-tree

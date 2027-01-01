@@ -12,7 +12,7 @@ from pathlib import Path
 
 from sentinel.fileio import MAX_SCAN_BYTES, read_python_source
 from sentinel.findings import Finding, Severity
-from sentinel.skillmd import _resolves_outside
+from sentinel.skillmd import _resolves_outside, walk_tree
 
 _PYC_HEADER = 16
 _MAX_ARCHIVE_MEMBERS = 200
@@ -82,7 +82,7 @@ def _code_fingerprint(code) -> tuple:
 
 def scan_python_bytecode(skill_dir: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for root, _dirnames, filenames in os.walk(skill_dir):
+    for root, _dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for filename in filenames:
             path = root_path / filename
@@ -173,7 +173,7 @@ def scan_python_bytecode(skill_dir: Path) -> list[Finding]:
 
 def scan_magic_bytes(skill_dir: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for root, _dirnames, filenames in os.walk(skill_dir):
+    for root, _dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for filename in filenames:
             path = root_path / filename
@@ -382,7 +382,7 @@ def _inspect_archive_bytes(data: bytes, source: str, depth: int, suffix: str) ->
 
 def scan_nested_archives(skill_dir: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for root, _dirnames, filenames in os.walk(skill_dir):
+    for root, _dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for filename in filenames:
             path = root_path / filename
@@ -436,7 +436,7 @@ def scan_nested_archives(skill_dir: Path) -> list[Finding]:
 
 def scan_ooxml_external_relationships(skill_dir: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for root, _dirnames, filenames in os.walk(skill_dir):
+    for root, _dirnames, filenames in walk_tree(skill_dir):
         root_path = Path(root)
         for filename in filenames:
             path = root_path / filename
