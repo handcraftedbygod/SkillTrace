@@ -1011,6 +1011,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 outside_report, unread_files = _scan_outside_skills(
                     source_dir,
                     all_skill_dirs + skipped_dirs,
+                    linked_dirs,
                     ignore_paths,
                     ignore_roots,
                     remote_source,
@@ -1393,7 +1394,9 @@ def _named_paths(source_dir: Path, skill_dirs: list[Path]) -> set[str]:
     return named
 
 
-def _outside_scope(source_dir: Path, skill_dirs: list[Path]) -> tuple[set[str], list[str]]:
+def _outside_scope(
+    source_dir: Path, skill_dirs: list[Path], linked_dirs: list[Path]
+) -> tuple[set[str], list[str]]:
     """Split the files no skill folder contains into (to read, not read)."""
     excluded = set(skill_dirs)
     named = _named_paths(source_dir, skill_dirs)
@@ -1402,7 +1405,10 @@ def _outside_scope(source_dir: Path, skill_dirs: list[Path]) -> tuple[set[str], 
     for dirpath, dirnames, filenames in os.walk(source_dir):
         current = Path(dirpath)
         parts = current.relative_to(source_dir).parts
-        links = [d for d in dirnames if (current / d).is_symlink()]
+        # Linked skill folders are normal in agent homes and already have their own note.
+        links = [
+            d for d in dirnames if (current / d).is_symlink() and current / d not in linked_dirs
+        ]
         dirnames[:] = sorted(
             d
             for d in dirnames
@@ -1434,9 +1440,11 @@ def _outside_scope(source_dir: Path, skill_dirs: list[Path]) -> tuple[set[str], 
     return read, unread
 
 
-def _scan_outside_skills(source_dir, skill_dirs, ignore_paths, ignore_roots, remote_source):
+def _scan_outside_skills(
+    source_dir, skill_dirs, linked_dirs, ignore_paths, ignore_roots, remote_source
+):
     """Static report for a collection's own files, plus the names of those not read."""
-    read, unread = _outside_scope(source_dir, skill_dirs)
+    read, unread = _outside_scope(source_dir, skill_dirs, linked_dirs)
     if ignore_paths:
         unread = [
             name

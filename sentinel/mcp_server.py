@@ -287,6 +287,7 @@ def _check_policy(arguments: dict) -> dict:
     if not path.exists():
         return _tool_result({"error": f"path not found: {path}", "path": str(path)}, is_error=True)
     target_root = path if path.is_dir() else path.parent
+    in_target: list[Path] = []
     try:
         config_path = discover_config_path(
             explicit=None,
@@ -294,10 +295,13 @@ def _check_policy(arguments: dict) -> dict:
             remote=False,
             target_root=target_root,
             cwd=Path.cwd(),
+            ignored=in_target,
         )
     except PolicyError as exc:
         return _tool_result({"error": str(exc), "path": str(path)}, is_error=True)
 
+    if config_path is None and in_target:
+        config_path = in_target[0]
     if config_path is None:
         payload = {
             "path": str(target_root),
