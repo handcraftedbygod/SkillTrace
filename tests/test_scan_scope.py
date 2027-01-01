@@ -84,6 +84,47 @@ def test_pre_commit_ignores_config_shipped_inside_a_skill(tmp_path, elsewhere):
     assert main(argv) == 1
 
 
+def _collection(root):
+    _skill(root / "skills" / "one", tools="Read")
+    (root / "README.md").write_text("# Skills\n\nRun `pytest` to test.\n", encoding="utf-8")
+    (root / "setup.sh").write_text("#!/bin/sh\npip install -e .\n", encoding="utf-8")
+    ci = root / ".github" / "workflows"
+    ci.mkdir(parents=True)
+    (ci / "ci.yml").write_text("on: push\njobs: {}\n", encoding="utf-8")
+    hooks = root / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "pre-commit.sample").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (root / ".git" / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
+    return root
+
+
+def test_clean_collection_gets_no_extra_report(tmp_path, elsewhere):
+    run = run_scan_collecting(str(_collection(tmp_path / "repo")))
+    assert [r.skill_name for r in run.reports] == ["one"]
+    assert _categories(run) == []
+
+
+def test_files_outside_skill_folders_are_scanned_once(tmp_path, elsewhere):
+    root = _collection(tmp_path / "repo")
+    (root / "mcp.json").write_text("{not json", encoding="utf-8")
+    run = run_scan_collecting(str(root))
+    assert len(run.reports) == 2
+    assert run.reports[1].skill_name == "repo (files outside skill folders)"
+    assert _categories(run) == ["mcp_suspicious_launcher"]
+
+
+def test_own_saved_reports_are_not_scanned_in_the_working_directory(tmp_path, monkeypatch):
+    root = _collection(tmp_path / "repo")
+    reports = root / ".skilltrace" / "reports"
+    reports.mkdir(parents=True)
+    (reports / "skilltrace-scan-1.json").write_text("{}", encoding="utf-8")
+    (reports / "mcp.json").write_text("{not json", encoding="utf-8")
+    monkeypatch.chdir(root)
+    run = run_scan_collecting(".")
+    assert _categories(run) == ["mcp_suspicious_launcher"]
+    assert run.reports[1].findings[0].source.endswith("mcp.json")
+
+
 def test_skipped_test_skills_are_named_unless_referenced(tmp_path, elsewhere):
     root = tmp_path / "repo"
     _skill(root / "skills" / "one", tools="Read")

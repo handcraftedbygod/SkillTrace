@@ -34,7 +34,7 @@ from sentinel.console import (
     print_welcome,
 )
 from sentinel.findings import Confidence, Finding, Severity
-from sentinel.heuristics import run_heuristics, scan_for_hook_configs
+from sentinel.heuristics import run_heuristics
 from sentinel.report import (
     build_report,
     compare_to_prior,
@@ -70,7 +70,6 @@ from sentinel.sandbox import (
     select_invocation_candidates,
 )
 from sentinel.correlation import apply_correlation
-from sentinel.mcp import scan_for_mcp_configs
 from sentinel.mcp_inspect import inspect_skill_mcp
 from sentinel.osv import check_skill_osv
 from sentinel.policy import (
@@ -620,6 +619,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             skill_dirs = [source_dir]
 
         reports = []
+        outside_report = None
         had_parse_error = False
         total = len(skill_dirs)
         total_files_scanned = 0
@@ -977,29 +977,23 @@ def _run_scan(args: argparse.Namespace) -> int:
                 elif total > 1 and not args.quiet and emit_output:
                     stderr_console.print(f"    -> {report.risk_level.value.upper()} ({report.risk_score})")
 
-            # Collection repos can ship .cursor/hooks.json or mcp.json at the
-            # root, outside any SKILL.md directory. Scan those once and attach
-            # findings that the per-skill walks did not already cover.
+            # Root scripts, READMEs, hooks and MCP configs of a collection belong to no
+            # skill folder, so they get one static-only unit of their own.
             if reports and source_dir not in skill_dirs:
-                covered = {str(Path(f.source).resolve()) for r in reports for f in r.findings if f.source}
-                extra = []
-                for finding in scan_for_hook_configs(source_dir) + scan_for_mcp_configs(source_dir):
-                    try:
-                        source_key = str(Path(finding.source).resolve())
-                    except OSError:
-                        source_key = finding.source
-                    if source_key not in covered:
-                        extra.append(finding)
-                if extra:
-                    for finding in extra:
-                        finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
-                            finding.category, (Confidence.MEDIUM, "")
-                        )
-                    reports[0].findings.extend(extra)
+                outside_report = _scan_outside_skills(
+                    source_dir,
+                    all_skill_dirs + skipped_dirs,
+                    ignore_paths,
+                    ignore_roots,
+                    remote_source,
+                )
+                if outside_report is not None:
                     if policy is not None:
-                        _apply_report_policy(reports[0], policy, ignore_roots)
+                        _apply_report_policy(outside_report, policy, ignore_roots)
+                    if outside_report.findings:
+                        reports.append(outside_report)
                     else:
-                        reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+                        outside_report = None
 
             if getattr(args, "inspect_mcp", False) and reports and source_dir not in skill_dirs:
                 extra_mcp, extra_cov = inspect_skill_mcp(source_dir)
@@ -1209,7 +1203,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         findings_by_severity = Counter(f.severity for r in reports for f in r.findings)
         print_scan_complete(
             stderr_console,
-            skills_scanned=len(reports),
+            skills_scanned=len(reports) - (outside_report is not None),
             files_scanned=total_files_scanned,
             findings_by_severity=findings_by_severity,
             elapsed_s=time.time() - start_time,
@@ -1325,6 +1319,50 @@ def _count_ignored_files(
             ):
                 count += 1
     return count
+
+
+def _scan_outside_skills(source_dir, skill_dirs, ignore_paths, ignore_roots, remote_source):
+    """Static report for the files of a collection that no skill folder contains."""
+    excluded = [d.resolve() for d in skill_dirs]
+    # Earlier reports quote their own findings; only trusted when scanning the project we run in.
+    own_reports = (
+        (Path.cwd() / ".skilltrace" / "reports").resolve()
+        if source_dir.resolve() == Path.cwd().resolve()
+        else None
+    )
+    metadata = SkillMetadata(
+        name=f"{source_dir.name} (files outside skill folders)",
+        description=None,
+        license=None,
+        allowed_tools=None,
+        when_to_use=None,
+        paths=None,
+        raw_frontmatter={},
+        body="",
+        path=source_dir,
+    )
+
+    def _in_skill(source: str) -> bool:
+        try:
+            resolved = Path(source).resolve()
+        except (OSError, ValueError):
+            return False
+        if resolved.parent == own_reports and resolved.name.startswith("skilltrace-scan-"):
+            return True
+        return any(resolved.is_relative_to(d) for d in excluded)
+
+    # ponytail: rereads the skill folders and drops their findings; give run_heuristics
+    # an exclude list if large collections get slow.
+    findings = [
+        finding
+        for finding in run_heuristics(
+            source_dir, metadata, ignore_paths=ignore_paths, ignore_roots=ignore_roots
+        )
+        if not _in_skill(finding.source)
+    ]
+    if not findings:
+        return None
+    return build_report(source_dir, metadata, findings, None, [], source=remote_source)
 
 
 def _apply_report_policy(report, policy: ScanPolicy, roots: list[Path]) -> None:
