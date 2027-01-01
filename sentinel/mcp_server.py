@@ -206,6 +206,7 @@ def _scan_skill(arguments: dict) -> dict:
         check_osv=check_osv,
         inspect_mcp=inspect_mcp,
         fail_on=fail_on,
+        trust_target_config=False,
     )
     if result.exit_code not in {0, 1} or not result.reports:
         message = result.stderr.strip() or f"scan failed with exit code {result.exit_code}"
@@ -331,6 +332,8 @@ def _check_policy(arguments: dict) -> dict:
     payload = {
         "path": str(target_root),
         "config_path": str(config_path),
+        # scan_skill never loads a config from inside its target
+        "applied_to_scan_skill": not config_path.resolve().is_relative_to(target_root.resolve()),
         "fail_on": fail_on,
         "threshold": fail_on,
         "allowed_domains": list(policy.allowed_domains),

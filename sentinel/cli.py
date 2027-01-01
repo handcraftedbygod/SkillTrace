@@ -560,6 +560,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             if header:
                 stderr_console.print(header, style="dim")
 
+        ignored_configs: list[Path] = []
         try:
             explicit = getattr(args, "config", None) or getattr(args, "policy", None)
             config_path = discover_config_path(
@@ -569,6 +570,8 @@ def _run_scan(args: argparse.Namespace) -> int:
                 target_root=source_dir,
                 cwd=Path.cwd(),
                 clone_root=clone_root,
+                trust_target=getattr(args, "trust_target_config", True),
+                ignored=ignored_configs,
             )
             if config_path is not None:
                 if getattr(args, "policy", None) and not getattr(args, "config", None):
@@ -587,6 +590,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         # subdirectory, with no root SKILL.md at all - see
         # skillmd.discover_skill_directories.
         skill_dirs = discover_skill_directories(source_dir)
+        all_skill_dirs = list(skill_dirs)
         if ignore_paths:
             skill_dirs = [
                 skill_dir
@@ -599,6 +603,13 @@ def _run_scan(args: argparse.Namespace) -> int:
         # that's exactly the shape of "point SkillTrace at some repo to see if
         # it's safe to install" triage.
         raw_directory_scan = not skill_dirs
+        ignored_file_count = (
+            _count_ignored_files(
+                source_dir, all_skill_dirs, skill_dirs, ignore_paths, ignore_roots
+            )
+            if ignore_paths
+            else 0
+        )
         if raw_directory_scan:
             skill_dirs = [source_dir]
 
@@ -1020,6 +1031,37 @@ def _run_scan(args: argparse.Namespace) -> int:
                     for report in reports:
                         report.risk_score, report.risk_level = compute_risk(report.findings)
 
+        notes: list[Finding] = []
+        if ignored_configs:
+            names = ", ".join(str(path) for path in ignored_configs)
+            message = (
+                f"policy file inside the scan target was not applied: {names} "
+                "(pass --config to use it)"
+            )
+            print_warning(stderr_console, message)
+            notes.append(
+                Finding(
+                    category="policy_not_applied",
+                    severity=Severity.MEDIUM,
+                    summary=message,
+                    source=str(ignored_configs[0]),
+                )
+            )
+        if reports and notes:
+            for finding in notes:
+                finding.confidence, finding.mitre_technique = CATEGORY_METADATA.get(
+                    finding.category, (Confidence.MEDIUM, "")
+                )
+            reports[0].findings.extend(notes)
+            reports[0].risk_score, reports[0].risk_level = compute_risk(reports[0].findings)
+
+        if policy is not None:
+            applied = [f"policy applied from {config_path}"]
+            if ignored_file_count:
+                applied.append(f"ignore_paths removed {ignored_file_count} file(s) from the scan")
+            for report in reports:
+                report.policy_warnings = applied + report.policy_warnings
+
         if not reports:
             print_error(stderr_console, f"No valid SKILL.md could be parsed under {source_dir}")
             return 2
@@ -1149,12 +1191,10 @@ def _run_scan(args: argparse.Namespace) -> int:
         suppressed_total = sum(r.suppressed_count for r in reports)
         if suppressed_total:
             stderr_console.print(f"Suppressed findings: {suppressed_total}")
-        seen_warnings: set[str] = set()
-        for report in reports:
-            for warning in report.policy_warnings:
-                if warning not in seen_warnings:
-                    seen_warnings.add(warning)
-                    print_warning(stderr_console, warning)
+
+    # Also without emit_output: pre-commit shows this captured stderr.
+    for warning in dict.fromkeys(w for r in reports for w in r.policy_warnings):
+        print_warning(stderr_console, warning)
 
     if had_parse_error:
         if emit_output:
@@ -1237,6 +1277,27 @@ def main(argv: list[str] | None = None) -> int:
 
     print_welcome(make_console(stderr=False, no_color=args.no_color))
     return 0
+
+
+def _count_ignored_files(
+    source_dir: Path,
+    all_skill_dirs: list[Path],
+    kept_skill_dirs: list[Path],
+    ignore_paths: list[str],
+    ignore_roots: list[Path],
+) -> int:
+    dropped = set(all_skill_dirs) - set(kept_skill_dirs)
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(source_dir):
+        dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules"}]
+        current = Path(dirpath)
+        owner = next((d for d in all_skill_dirs if current.is_relative_to(d)), source_dir)
+        for name in filenames:
+            if owner in dropped or path_is_ignored(
+                current / name, ignore_paths, [*ignore_roots, owner]
+            ):
+                count += 1
+    return count
 
 
 def _apply_report_policy(report, policy: ScanPolicy, roots: list[Path]) -> None:
